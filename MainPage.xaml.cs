@@ -12,7 +12,7 @@ namespace YgoRogueXbox
     {
         // IMPORTANT: use the DIRECT game URL (the iframe src on the itch page),
         // NOT the itch.io page. Scripts can't be injected into a cross-origin iframe.
-        const string GameUrl = "https://CHANGE-ME-TO-THE-GAME-URL/";
+        const string GameUrl = "https://ygo-rogue.pages.dev/";
 
         string inject = "";
 
