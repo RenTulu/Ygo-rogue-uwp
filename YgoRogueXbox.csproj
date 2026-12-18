@@ -53,7 +53,7 @@
     <AppxManifest Include="Package.appxmanifest"><SubType>Designer</SubType></AppxManifest>
     <Content Include="Assets\*.png" />
     <Content Include="Assets\inject.js" />
-    <None Include="Properties\Default.rd.xml" />
+    <EmbeddedResource Include="Properties\Default.rd.xml" />
   </ItemGroup>
   <ItemGroup>
     <ApplicationDefinition Include="App.xaml"><Generator>MSBuild:Compile</Generator><SubType>Designer</SubType></ApplicationDefinition>

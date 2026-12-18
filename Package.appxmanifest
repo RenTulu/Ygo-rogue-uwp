@@ -29,35 +29,6 @@
           <uap:FileTypeAssociation Name="ygoassets">
             <uap:SupportedFileTypes>
             <uap:FileType>.zip</uap:FileType>
-            <uap:FileType>.html</uap:FileType>
-            <uap:FileType>.js</uap:FileType>
-            <uap:FileType>.json</uap:FileType>
-            <uap:FileType>.css</uap:FileType>
-            <uap:FileType>.png</uap:FileType>
-            <uap:FileType>.jpg</uap:FileType>
-            <uap:FileType>.jpeg</uap:FileType>
-            <uap:FileType>.webp</uap:FileType>
-            <uap:FileType>.gif</uap:FileType>
-            <uap:FileType>.svg</uap:FileType>
-            <uap:FileType>.ico</uap:FileType>
-            <uap:FileType>.wasm</uap:FileType>
-            <uap:FileType>.mp3</uap:FileType>
-            <uap:FileType>.ogg</uap:FileType>
-            <uap:FileType>.wav</uap:FileType>
-            <uap:FileType>.mp4</uap:FileType>
-            <uap:FileType>.webm</uap:FileType>
-            <uap:FileType>.ttf</uap:FileType>
-            <uap:FileType>.otf</uap:FileType>
-            <uap:FileType>.woff</uap:FileType>
-            <uap:FileType>.woff2</uap:FileType>
-            <uap:FileType>.txt</uap:FileType>
-            <uap:FileType>.bin</uap:FileType>
-            <uap:FileType>.db</uap:FileType>
-            <uap:FileType>.data</uap:FileType>
-            <uap:FileType>.cdb</uap:FileType>
-            <uap:FileType>.conf</uap:FileType>
-            <uap:FileType>.lua</uap:FileType>
-            <uap:FileType>.xml</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>

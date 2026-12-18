@@ -23,7 +23,7 @@ namespace YgoRogueXbox
         // (tap the file on the releases page -> copy link address).
         const string ZipUrl = "";
 
-        const string Tag = "ygo";
+        const string LocalTag = "ygo";
         string inject = "";
 
         public MainPage()
@@ -53,8 +53,8 @@ namespace YgoRogueXbox
             }
             Setup.Visibility = Visibility.Collapsed;
             Web.Visibility = Visibility.Visible;
-            var resolver = new FolderResolver(root, Tag);
-            Web.NavigateToLocalStreamUri(Web.BuildLocalStreamUri(Tag, "/index.html"), resolver);
+            var resolver = new FolderResolver(root, LocalTag);
+            Web.NavigateToLocalStreamUri(Web.BuildLocalStreamUri(LocalTag, "/index.html"), resolver);
             Web.Focus(FocusState.Programmatic);
         }
 
