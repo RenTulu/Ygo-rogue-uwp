@@ -21,7 +21,8 @@ namespace YgoRogueXbox
     {
         // Paste the link of web-x.x.x.zip from the game's GitHub Releases page here
         // (tap the file on the releases page -> copy link address).
-        const string ZipUrl = "" "https://github.com/Thronior/ygo-rogue-duelist/releases/download/v0.2.64/web-0.2.64.zip";
+        const string ZipUrl = "https://github.com/Thronior/ygo-rogue-duelist/releases/download/v0.2.64/web-0.2.64.zip";
+
         const string LocalTag = "ygo";
         string inject = "";
 
