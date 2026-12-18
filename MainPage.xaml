@@ -1,0 +1,16 @@
+<Page x:Class="YgoRogueXbox.MainPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      Background="Black">
+  <Grid>
+    <WebView x:Name="Web"
+             DefaultBackgroundColor="Black"
+             IsTabStop="True"
+             UseSystemFocusVisuals="False"
+             XYFocusKeyboardNavigation="Disabled"
+             DOMContentLoaded="Web_DOMContentLoaded"
+             NavigationCompleted="Web_NavigationCompleted"
+             NewWindowRequested="Web_NewWindowRequested"
+             ContainsFullScreenElementChanged="Web_FullScreenChanged" />
+  </Grid>
+</Page>
