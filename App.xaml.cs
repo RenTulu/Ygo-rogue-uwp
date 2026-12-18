@@ -11,23 +11,25 @@ namespace YgoRogueXbox
         public App()
         {
             InitializeComponent();
-            // Turn off Xbox's built-in "mouse mode" (left stick cursor) so the
-            // game receives real gamepad input. Real USB/BT mice still work.
+            // Turn off Xbox's built-in "mouse mode" so the game receives real gamepad input.
             RequiresPointerMode = ApplicationRequiresPointerMode.WhenRequested;
             Suspending += (s, e) => { var d = e.SuspendingOperation.GetDeferral(); d.Complete(); };
         }
 
-        protected override void OnLaunched(LaunchActivatedEventArgs e)
+        void Init(string args)
         {
-            ApplicationViewScaling.TrySetDisableLayoutScaling(true);   // no overscan scaling
+            ApplicationViewScaling.TrySetDisableLayoutScaling(true);
             var frame = Window.Current.Content as Frame;
             if (frame == null)
             {
                 frame = new Frame();
                 Window.Current.Content = frame;
             }
-            if (frame.Content == null) frame.Navigate(typeof(MainPage), e.Arguments);
+            if (frame.Content == null) frame.Navigate(typeof(MainPage), args);
             Window.Current.Activate();
         }
+
+        protected override void OnLaunched(LaunchActivatedEventArgs e) { Init(e.Arguments); }
+        protected override void OnFileActivated(FileActivatedEventArgs e) { Init(null); }
     }
 }

@@ -10,5 +10,15 @@
              NavigationCompleted="Web_NavigationCompleted"
              NewWindowRequested="Web_NewWindowRequested"
              ContainsFullScreenElementChanged="Web_FullScreenChanged" />
+    <StackPanel x:Name="Setup" Visibility="Collapsed" MaxWidth="900"
+                HorizontalAlignment="Center" VerticalAlignment="Center" Padding="40">
+      <TextBlock x:Name="Status" FontSize="26" TextWrapping="Wrap" Margin="0,0,0,24" />
+      <Button x:Name="DlBtn" Content="Download game files" Click="Download_Click"
+              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12" />
+      <Button x:Name="UsbBtn" Content="Load from USB / SSD" Click="Usb_Click"
+              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12" />
+      <Button x:Name="PickBtn" Content="Choose game folder" Click="Pick_Click"
+              FontSize="24" HorizontalAlignment="Stretch" />
+    </StackPanel>
   </Grid>
 </Page>
