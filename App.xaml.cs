@@ -19,7 +19,7 @@ namespace YgoRogueXbox
 
         protected override void OnLaunched(LaunchActivatedEventArgs e)
         {
-            ApplicationViewScaling.DisableLayoutScaling(true);   // no overscan scaling
+            ApplicationViewScaling.TrySetDisableLayoutScaling(true);   // no overscan scaling
             var frame = Window.Current.Content as Frame;
             if (frame == null)
             {
