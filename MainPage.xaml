@@ -5,8 +5,6 @@
   <Grid>
     <WebView x:Name="Web"
              DefaultBackgroundColor="Black"
-             IsTabStop="True"
-             UseSystemFocusVisuals="False"
              XYFocusKeyboardNavigation="Disabled"
              DOMContentLoaded="Web_DOMContentLoaded"
              NavigationCompleted="Web_NavigationCompleted"
