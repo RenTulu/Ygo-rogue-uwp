@@ -9,7 +9,11 @@
 The wrapper hosts the official web build in WebView2. The game needs a modern browser engine
 (ES modules, dynamic `import()`, and WebAssembly). The old UWP WebView cannot run it and stays
 on the "Checking game files…" screen. Game files are copied into LocalState and served from
-that mapped folder with JavaScript MIME types so `import()` can load `mobile.js`.
+that mapped folder.
+
+On Xbox Dev Mode, set this package's App type to **Game** (or turn on Treat UWP apps as games).
+App mode is capped near 1 GB of RAM; Game mode can use about 5 GB. The wrapper defaults the
+game to **Start sooner** so it does not preload every background into memory.
 
 Controls: Mouse/keyboard = custom cursor shows when you move the mouse, hides on keyboard nav / controller.
 Controller = game's own controller support. View/Back button toggles a virtual pointer

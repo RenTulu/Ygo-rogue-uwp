@@ -11,7 +11,7 @@ namespace YgoRogueXbox
         public App()
         {
             InitializeComponent();
-            // Turn off Xbox's built-in "mouse mode" so the game receives real gamepad input.
+            // Xbox mouse mode turns the stick into a cursor and makes the card wheel hard to use.
             RequiresPointerMode = ApplicationRequiresPointerMode.WhenRequested;
             Suspending += (s, e) => { var d = e.SuspendingOperation.GetDeferral(); d.Complete(); };
         }

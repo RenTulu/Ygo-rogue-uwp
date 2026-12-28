@@ -6,7 +6,8 @@
   <Grid>
     <muxc:WebView2 x:Name="Web"
                    HorizontalAlignment="Stretch"
-                   VerticalAlignment="Stretch" />
+                   VerticalAlignment="Stretch"
+                   RequiresPointer="Never" />
     <StackPanel x:Name="Setup" Visibility="Collapsed" MaxWidth="900"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Padding="40">
       <TextBlock x:Name="Status" FontSize="26" TextWrapping="Wrap" Margin="0,0,0,16"

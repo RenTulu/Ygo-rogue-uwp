@@ -40,10 +40,14 @@ namespace YgoRogueXbox
         bool webReady;
         bool resourceHooked;
         bool busy;
+        bool bootRetried;
+        int unresponsiveHits;
+        bool recovering;
 
         public MainPage()
         {
             InitializeComponent();
+            try { RequiresPointer = Windows.UI.Xaml.Controls.RequiresPointer.Never; } catch { }
             ElementSoundPlayer.State = ElementSoundPlayerState.Off;
             ApplicationView.GetForCurrentView().SetDesiredBoundsMode(ApplicationViewBoundsMode.UseCoreWindow);
             SystemNavigationManager.GetForCurrentView().BackRequested += (s, e) => e.Handled = true;
@@ -111,6 +115,9 @@ namespace YgoRogueXbox
             ShowBusy("Starting the game...");
             await EnsureWebView();
             MapGameFolder(root);
+            // Give the virtual-host mapping a moment to settle before the first
+            // module import. A first-launch race showed up as a mobile.js fetch error.
+            await Task.Delay(200);
 
             Setup.Visibility = Visibility.Collapsed;
             Web.Visibility = Visibility.Visible;
@@ -119,6 +126,7 @@ namespace YgoRogueXbox
 
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
+            unresponsiveHits = 0;
             bootTimer.Start();
             Web.CoreWebView2.Navigate("https://" + VirtualHost + "/index.html");
         }
@@ -140,17 +148,21 @@ namespace YgoRogueXbox
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
+            try { core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
             core.NavigationCompleted += Core_NavigationCompleted;
             core.ProcessFailed += Core_ProcessFailed;
             core.NewWindowRequested += (s, e) => e.Handled = true;
             if (!resourceHooked)
             {
-                // Folder mapping alone can load <script src> tags, but dynamic import()
-                // is a fetch/CORS request. Serve the mapped files ourselves so module
-                // requests get a JavaScript MIME type and CORS headers.
+                // Mapping serves images and CSS in the WebView2 process. Module
+                // import()/fetch still needs a JavaScript MIME type and CORS headers,
+                // so only those requests are answered on the UI thread.
                 core.AddWebResourceRequestedFilter(
                     "https://" + VirtualHost + "/*",
-                    CoreWebView2WebResourceContext.All);
+                    CoreWebView2WebResourceContext.Script);
+                core.AddWebResourceRequestedFilter(
+                    "https://" + VirtualHost + "/*",
+                    CoreWebView2WebResourceContext.Fetch);
                 core.WebResourceRequested += Core_WebResourceRequested;
                 resourceHooked = true;
             }
@@ -165,6 +177,8 @@ namespace YgoRogueXbox
                 throw new InvalidOperationException("The game folder has no filesystem path, so it cannot be served to the browser.");
             mappedPath = root.Path;
             try { Web.CoreWebView2.ClearVirtualHostNameToFolderMapping(VirtualHost); } catch { }
+            // Resolve files in the WebView2 process. Serving every card image on the
+            // UI thread made the renderer stall and later report unresponsive.
             Web.CoreWebView2.SetVirtualHostNameToFolderMapping(
                 VirtualHost, mappedPath, CoreWebView2HostResourceAccessKind.Allow);
         }
@@ -221,9 +235,13 @@ namespace YgoRogueXbox
             }
 
             var file = await StorageFile.GetFileFromPathAsync(full);
-            IRandomAccessStream stream = await file.OpenAsync(FileAccessMode.Read);
+            var input = await file.OpenReadAsync();
+            var copy = new InMemoryRandomAccessStream();
+            await RandomAccessStream.CopyAsync(input, copy);
+            input.Dispose();
+            copy.Seek(0);
             args.Response = sender.Environment.CreateWebResourceResponse(
-                stream, 200, "OK", CorsHeaders(MimeFor(full)));
+                copy, 200, "OK", CorsHeaders(MimeFor(full)));
         }
 
         static string CorsHeaders(string mime)
@@ -245,17 +263,6 @@ namespace YgoRogueXbox
                 case ".wasm": return "application/wasm";
                 case ".png": return "image/png";
                 case ".jpg": case ".jpeg": return "image/jpeg";
-                case ".gif": return "image/gif";
-                case ".svg": return "image/svg+xml";
-                case ".webp": return "image/webp";
-                case ".mp3": return "audio/mpeg";
-                case ".ogg": return "audio/ogg";
-                case ".wav": return "audio/wav";
-                case ".woff": return "font/woff";
-                case ".woff2": return "font/woff2";
-                case ".ttf": return "font/ttf";
-                case ".txt": return "text/plain; charset=utf-8";
-                case ".webmanifest": return "application/manifest+json";
                 default: return "application/octet-stream";
             }
         }
@@ -294,8 +301,40 @@ namespace YgoRogueXbox
             Web.Focus(FocusState.Programmatic);
         }
 
-        void Core_ProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs e)
+        async void Core_ProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs e)
         {
+            if (recovering) return;
+
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            {
+                unresponsiveHits++;
+                // This event repeats while the renderer is stuck. Give it one cycle
+                // to recover, then reload instead of leaving a dead menu.
+                if (unresponsiveHits < 2) return;
+            }
+
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive ||
+                e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+            {
+                recovering = true;
+                unresponsiveHits = 0;
+                try
+                {
+                    ShowBusy("The game stopped responding. Reloading...");
+                    await Task.Delay(250);
+                    if (Web.CoreWebView2 != null)
+                    {
+                        Setup.Visibility = Visibility.Collapsed;
+                        Web.Visibility = Visibility.Visible;
+                        Web.CoreWebView2.Reload();
+                        recovering = false;
+                        return;
+                    }
+                }
+                catch { }
+                recovering = false;
+            }
+
             StopBootWatch();
             ShowError("The game browser process stopped (" + e.ProcessFailedKind + "). Press Retry.");
         }
@@ -325,6 +364,13 @@ namespace YgoRogueXbox
                 if (status.IndexOf("Could not finish loading", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     StopBootWatch();
+                    if (!bootRetried)
+                    {
+                        bootRetried = true;
+                        ShowBusy("Retrying game start...");
+                        await Start();
+                        return;
+                    }
                     ShowError(status + MappedPathSuffix() + " Press Retry.");
                     return;
                 }
@@ -608,6 +654,8 @@ namespace YgoRogueXbox
 
         async void Retry_Click(object sender, RoutedEventArgs e)
         {
+            bootRetried = false;
+            unresponsiveHits = 0;
             await Start();
         }
 
