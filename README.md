@@ -8,7 +8,8 @@
 
 The wrapper hosts the official web build in WebView2. The game needs a modern browser engine
 (ES modules, dynamic `import()`, and WebAssembly). The old UWP WebView cannot run it and stays
-on the "Checking game files…" screen.
+on the "Checking game files…" screen. Game files are copied into LocalState and served from
+that mapped folder with JavaScript MIME types so `import()` can load `mobile.js`.
 
 Controls: Mouse/keyboard = custom cursor shows when you move the mouse, hides on keyboard nav / controller.
 Controller = game's own controller support. View/Back button toggles a virtual pointer

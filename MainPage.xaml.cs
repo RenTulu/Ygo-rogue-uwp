@@ -9,6 +9,7 @@ using Microsoft.Web.WebView2.Core;
 using Windows.Storage;
 using Windows.Storage.AccessCache;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using Windows.UI.Core;
 using Windows.UI.ViewManagement;
 using Windows.UI.Xaml;
@@ -32,10 +33,12 @@ namespace YgoRogueXbox
 
         string inject = "";
         StorageFolder gameRoot;
+        string mappedPath = "";
         DispatcherTimer bootTimer;
         DateTime bootStartedUtc;
         int bootGeneration;
         bool webReady;
+        bool resourceHooked;
         bool busy;
 
         public MainPage()
@@ -88,12 +91,13 @@ namespace YgoRogueXbox
                     ShowSetup("Game files not found. Download them, plug in a USB/SSD with the web zip (or unzipped folder) in its top folder, or choose a folder.");
                     return;
                 }
-                root = await FolderForBrowser(root);
+                root = await StageToLocalState(root);
+                VerifyMappedFiles(root);
                 await LaunchGame(root);
             }
             catch (Exception ex)
             {
-                ShowError(ex.Message);
+                ShowError(ex.Message + MappedPathSuffix());
             }
             finally
             {
@@ -139,6 +143,17 @@ namespace YgoRogueXbox
             core.NavigationCompleted += Core_NavigationCompleted;
             core.ProcessFailed += Core_ProcessFailed;
             core.NewWindowRequested += (s, e) => e.Handled = true;
+            if (!resourceHooked)
+            {
+                // Folder mapping alone can load <script src> tags, but dynamic import()
+                // is a fetch/CORS request. Serve the mapped files ourselves so module
+                // requests get a JavaScript MIME type and CORS headers.
+                core.AddWebResourceRequestedFilter(
+                    "https://" + VirtualHost + "/*",
+                    CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += Core_WebResourceRequested;
+                resourceHooked = true;
+            }
             if (!string.IsNullOrEmpty(inject))
                 await core.AddScriptToExecuteOnDocumentCreatedAsync(inject);
             webReady = true;
@@ -148,9 +163,123 @@ namespace YgoRogueXbox
         {
             if (string.IsNullOrEmpty(root.Path))
                 throw new InvalidOperationException("The game folder has no filesystem path, so it cannot be served to the browser.");
+            mappedPath = root.Path;
             try { Web.CoreWebView2.ClearVirtualHostNameToFolderMapping(VirtualHost); } catch { }
             Web.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                VirtualHost, root.Path, CoreWebView2HostResourceAccessKind.Allow);
+                VirtualHost, mappedPath, CoreWebView2HostResourceAccessKind.Allow);
+        }
+
+        async void Core_WebResourceRequested(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs args)
+        {
+            var deferral = args.GetDeferral();
+            try
+            {
+                await ServeMappedFile(sender, args);
+            }
+            catch (Exception ex)
+            {
+                args.Response = sender.Environment.CreateWebResourceResponse(
+                    null, 500, "Internal Server Error",
+                    "Content-Type: text/plain\r\nAccess-Control-Allow-Origin: *");
+                System.Diagnostics.Debug.WriteLine("Serve failed: " + ex.Message);
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        }
+
+        async Task ServeMappedFile(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs args)
+        {
+            var uri = new Uri(args.Request.Uri);
+            if (!string.Equals(uri.Host, VirtualHost, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (string.Equals(args.Request.Method, "OPTIONS", StringComparison.OrdinalIgnoreCase))
+            {
+                args.Response = sender.Environment.CreateWebResourceResponse(
+                    null, 200, "OK", CorsHeaders("text/plain"));
+                return;
+            }
+
+            var rel = Uri.UnescapeDataString(uri.AbsolutePath ?? "").TrimStart('/');
+            if (string.IsNullOrEmpty(rel)) rel = "index.html";
+            rel = rel.Replace('/', '\\');
+            if (rel.IndexOf("..", StringComparison.Ordinal) >= 0 || string.IsNullOrEmpty(mappedPath))
+            {
+                args.Response = sender.Environment.CreateWebResourceResponse(
+                    null, 403, "Forbidden", CorsHeaders("text/plain"));
+                return;
+            }
+
+            var full = Path.Combine(mappedPath, rel);
+            if (!File.Exists(full))
+            {
+                args.Response = sender.Environment.CreateWebResourceResponse(
+                    null, 404, "Not Found", CorsHeaders("text/plain"));
+                return;
+            }
+
+            var file = await StorageFile.GetFileFromPathAsync(full);
+            IRandomAccessStream stream = await file.OpenAsync(FileAccessMode.Read);
+            args.Response = sender.Environment.CreateWebResourceResponse(
+                stream, 200, "OK", CorsHeaders(MimeFor(full)));
+        }
+
+        static string CorsHeaders(string mime)
+        {
+            return "Content-Type: " + mime + "\r\n" +
+                   "Access-Control-Allow-Origin: *\r\n" +
+                   "Access-Control-Allow-Methods: GET, OPTIONS\r\n" +
+                   "Cache-Control: no-cache";
+        }
+
+        static string MimeFor(string path)
+        {
+            switch (Path.GetExtension(path).ToLowerInvariant())
+            {
+                case ".html": case ".htm": return "text/html; charset=utf-8";
+                case ".js": case ".mjs": return "text/javascript; charset=utf-8";
+                case ".css": return "text/css; charset=utf-8";
+                case ".json": return "application/json; charset=utf-8";
+                case ".wasm": return "application/wasm";
+                case ".png": return "image/png";
+                case ".jpg": case ".jpeg": return "image/jpeg";
+                case ".gif": return "image/gif";
+                case ".svg": return "image/svg+xml";
+                case ".webp": return "image/webp";
+                case ".mp3": return "audio/mpeg";
+                case ".ogg": return "audio/ogg";
+                case ".wav": return "audio/wav";
+                case ".woff": return "font/woff";
+                case ".woff2": return "font/woff2";
+                case ".ttf": return "font/ttf";
+                case ".txt": return "text/plain; charset=utf-8";
+                case ".webmanifest": return "application/manifest+json";
+                default: return "application/octet-stream";
+            }
+        }
+
+        void VerifyMappedFiles(StorageFolder root)
+        {
+            if (string.IsNullOrEmpty(root.Path))
+                throw new InvalidOperationException("The game folder has no filesystem path.");
+            mappedPath = root.Path;
+            string[] needed = { "index.html", "web-boot.js", "mobile.js", "pwa.js", "mobile.css" };
+            foreach (var name in needed)
+            {
+                var full = Path.Combine(mappedPath, name);
+                if (!File.Exists(full))
+                    throw new FileNotFoundException("Missing " + name + " at the mapped path.", full);
+            }
+        }
+
+        string MappedPathSuffix()
+        {
+            if (string.IsNullOrEmpty(mappedPath)) return "";
+            bool mobile = File.Exists(Path.Combine(mappedPath, "mobile.js"));
+            return " Mapped path: " + mappedPath +
+                   " mobile.js " + (mobile ? "present" : "MISSING") + ".";
         }
 
         async void Core_NavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs e)
@@ -158,7 +287,7 @@ namespace YgoRogueXbox
             if (!e.IsSuccess)
             {
                 StopBootWatch();
-                ShowError("The game page failed to load (" + e.WebErrorStatus + ").");
+                ShowError("The game page failed to load (" + e.WebErrorStatus + ")." + MappedPathSuffix());
                 return;
             }
             try { await Web.CoreWebView2.ExecuteScriptAsync(inject); } catch { }
@@ -192,13 +321,21 @@ namespace YgoRogueXbox
                     return;
                 }
 
+                var status = ReadJsonField(json, "status");
+                if (status.IndexOf("Could not finish loading", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    StopBootWatch();
+                    ShowError(status + MappedPathSuffix() + " Press Retry.");
+                    return;
+                }
+
                 var elapsed = DateTime.UtcNow - bootStartedUtc;
                 if (elapsed.TotalMilliseconds >= GameBootTimeoutMs)
                 {
                     StopBootWatch();
                     ShowError("The game stayed on \"Checking game files\" for too long. " +
-                              ReadJsonField(json, "status") + " " + ReadJsonField(json, "count") +
-                              " Press Retry.");
+                              status + " " + ReadJsonField(json, "count") +
+                              MappedPathSuffix() + " Press Retry.");
                 }
             }
             catch
@@ -206,7 +343,7 @@ namespace YgoRogueXbox
                 if ((DateTime.UtcNow - bootStartedUtc).TotalMilliseconds >= GameBootTimeoutMs)
                 {
                     StopBootWatch();
-                    ShowError("The game did not finish starting. Press Retry.");
+                    ShowError("The game did not finish starting." + MappedPathSuffix() + " Press Retry.");
                 }
             }
         }
@@ -401,6 +538,7 @@ namespace YgoRogueXbox
             var root = await WithIndex(target);
             if (root == null || !await HasRequiredFiles(root))
                 throw new InvalidOperationException("The zip unpacked, but required game files (index.html, mobile.js) are missing.");
+            VerifyMappedFiles(root);
         }
 
         async Task<StorageFolder> WithIndex(StorageFolder f)
@@ -419,14 +557,17 @@ namespace YgoRogueXbox
             return true;
         }
 
-        // Prefer a real filesystem path so WebView2 can map the folder. If a picker or USB
-        // folder has no path, copy it into LocalState first.
-        async Task<StorageFolder> FolderForBrowser(StorageFolder source)
+        // Always serve from LocalState so the mapped path is a folder this app can read
+        // with System.IO and WebView2. USB / picker folders are copied in first.
+        async Task<StorageFolder> StageToLocalState(StorageFolder source)
         {
-            if (!string.IsNullOrEmpty(source.Path)) return source;
+            var local = ApplicationData.Current.LocalFolder;
+            if (!string.IsNullOrEmpty(source.Path) &&
+                !string.IsNullOrEmpty(local.Path) &&
+                source.Path.StartsWith(local.Path, StringComparison.OrdinalIgnoreCase))
+                return source;
 
             SetProgress("Copying game files into app storage...", null);
-            var local = ApplicationData.Current.LocalFolder;
             var old = await local.TryGetItemAsync("Game");
             if (old != null) await old.DeleteAsync();
             var target = await local.CreateFolderAsync("Game");
@@ -517,11 +658,11 @@ namespace YgoRogueXbox
             }
             catch (OperationCanceledException)
             {
-                ShowError("Download timed out. Check the Xbox network connection and press Retry.");
+                ShowError("Download timed out. Check the Xbox network connection and press Retry." + MappedPathSuffix());
             }
             catch (Exception ex)
             {
-                ShowError("Download failed: " + ex.Message);
+                ShowError("Download failed: " + ex.Message + MappedPathSuffix());
             }
             finally
             {
