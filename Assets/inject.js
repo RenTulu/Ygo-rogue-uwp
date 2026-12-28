@@ -3,6 +3,20 @@
 (function () {
   if (window.__ygoXbox) return;
   window.__ygoXbox = true;
+  window.__ygoXboxBoot = { error: '', readyState: document.readyState || '' };
+  function noteBootError(message) {
+    if (!window.__ygoXboxBoot) return;
+    if (!window.__ygoXboxBoot.error)
+      window.__ygoXboxBoot.error = String(message || 'Unknown script error');
+    window.__ygoXboxBoot.readyState = document.readyState || '';
+  }
+  addEventListener('error', function (e) {
+    noteBootError((e && (e.message || (e.error && e.error.message))) || 'Script error');
+  });
+  addEventListener('unhandledrejection', function (e) {
+    var reason = e && e.reason;
+    noteBootError((reason && (reason.message || reason)) || 'Unhandled rejection');
+  });
 
   // Prefer the lighter startup path on Xbox: load art as needed instead of
   // preloading the whole library into memory.

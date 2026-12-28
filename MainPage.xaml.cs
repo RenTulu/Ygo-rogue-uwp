@@ -29,8 +29,11 @@ namespace YgoRogueXbox
         const int FileCheckTimeoutMs = 6 * 60 * 1000;
         const int DownloadTimeoutMs = 15 * 60 * 1000;
         const int UnpackTimeoutMs = 10 * 60 * 1000;
-        const int WebViewInitTimeoutMs = 20000;
-        const int GameBootTimeoutMs = 120000;
+        const int WebViewInitTimeoutMs = 60000;
+        const int NavigationTimeoutMs = 90000;
+        const int GameBootTimeoutMs = 8 * 60 * 1000;
+        const int BootIdleTimeoutMs = 3 * 60 * 1000;
+        const int BootScriptTimeoutMs = 8000;
 
         static readonly HttpClient Http = CreateHttp();
 
@@ -41,10 +44,22 @@ namespace YgoRogueXbox
         DispatcherTimer watchdog;
         DateTime bootStartedUtc;
         DateTime watchdogDeadlineUtc;
+        DateTime lastBootProgressUtc;
         string watchdogPhase = "";
+        string lastBootStep = "";
+        string lastBootUrl = "";
+        string lastNavStatus = "";
+        string lastScriptError = "";
+        string lastReadyState = "";
+        string lastLoadingStatus = "";
+        string lastLoadingCount = "";
+        string lastJsError = "";
+        bool lastStillLoading;
+        bool lastBlank;
         int bootGeneration;
         bool bootTickBusy;
         bool navigationDone;
+        bool bootProbeOk;
         bool webReady;
         bool resourceHooked;
         bool busy;
@@ -136,8 +151,10 @@ namespace YgoRogueXbox
             // the control is collapsed or fully covered. Keep it visible and only
             // show a status strip until the game UI is actually on screen.
             ShowBoot("Starting browser engine...");
+            lastBootStep = "EnsureCoreWebView2Async";
             Web.Visibility = Visibility.Visible;
             await EnsureWebView();
+            lastBootStep = "SetVirtualHostNameToFolderMapping";
             MapGameFolder(root);
             // Give the virtual-host mapping a moment to settle before the first
             // module import. A first-launch race showed up as a mobile.js fetch error.
@@ -145,9 +162,21 @@ namespace YgoRogueXbox
 
             ShowBoot("Loading game...");
             navigationDone = false;
+            bootProbeOk = false;
+            lastBootStep = "Navigate index.html";
+            lastBootUrl = "https://" + VirtualHost + "/index.html";
+            lastNavStatus = "";
+            lastScriptError = "";
+            lastReadyState = "";
+            lastLoadingStatus = "";
+            lastLoadingCount = "";
+            lastJsError = "";
+            lastStillLoading = false;
+            lastBlank = false;
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
-            ArmWatchdog(45000, "Loading game");
+            lastBootProgressUtc = bootStartedUtc;
+            ArmWatchdog(NavigationTimeoutMs, "Loading game");
             bootTimer.Start();
             Web.CoreWebView2.Navigate("https://" + VirtualHost + "/index.html");
         }
@@ -160,7 +189,7 @@ namespace YgoRogueXbox
             var init = Web.EnsureCoreWebView2Async().AsTask();
             var finished = await Task.WhenAny(init, Task.Delay(WebViewInitTimeoutMs));
             if (finished != init)
-                throw new TimeoutException("WebView2 did not start in time. Xbox Series needs the built-in WebView2 runtime.");
+                throw new TimeoutException("WebView2 did not start in time. Sub-step: EnsureCoreWebView2Async.");
             await init;
 
             var core = Web.CoreWebView2;
@@ -177,14 +206,21 @@ namespace YgoRogueXbox
             core.WebMessageReceived += Core_WebMessageReceived;
             if (!resourceHooked)
             {
-                // Mapping serves images and CSS in the WebView2 process. Module
-                // import()/fetch still needs a JavaScript MIME type and CORS headers,
-                // so only those requests are answered on the UI thread.
+                // Mapping serves images, JSON, and CSS in the WebView2 process.
+                // The game fetches ~2,171 card images during boot; answering those
+                // fetches on the UI thread stalls Xbox One. Only script and wasm
+                // requests need a host MIME type and CORS headers.
                 core.AddWebResourceRequestedFilter(
                     "https://" + VirtualHost + "/*",
                     CoreWebView2WebResourceContext.Script);
                 core.AddWebResourceRequestedFilter(
-                    "https://" + VirtualHost + "/*",
+                    "https://" + VirtualHost + "/*.js*",
+                    CoreWebView2WebResourceContext.Fetch);
+                core.AddWebResourceRequestedFilter(
+                    "https://" + VirtualHost + "/*.mjs*",
+                    CoreWebView2WebResourceContext.Fetch);
+                core.AddWebResourceRequestedFilter(
+                    "https://" + VirtualHost + "/*.wasm*",
                     CoreWebView2WebResourceContext.Fetch);
                 core.WebResourceRequested += Core_WebResourceRequested;
                 resourceHooked = true;
@@ -249,6 +285,10 @@ namespace YgoRogueXbox
                 return;
             }
 
+            // Leave images, JSON, zip, and CSS to the virtual-host mapping.
+            if (!NeedsHostMime(rel))
+                return;
+
             var full = Path.Combine(mappedPath, rel);
             if (!File.Exists(full))
             {
@@ -257,14 +297,31 @@ namespace YgoRogueXbox
                 return;
             }
 
-            var file = await StorageFile.GetFileFromPathAsync(full);
-            var input = await file.OpenReadAsync();
+            var bytes = await Task.Run(() => File.ReadAllBytes(full));
             var copy = new InMemoryRandomAccessStream();
-            await RandomAccessStream.CopyAsync(input, copy);
-            input.Dispose();
+            using (var writer = new DataWriter(copy.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(bytes);
+                await writer.StoreAsync();
+                await writer.FlushAsync();
+                writer.DetachStream();
+            }
             copy.Seek(0);
             args.Response = sender.Environment.CreateWebResourceResponse(
                 copy, 200, "OK", CorsHeaders(MimeFor(full)));
+        }
+
+        static bool NeedsHostMime(string path)
+        {
+            switch (Path.GetExtension(path).ToLowerInvariant())
+            {
+                case ".js":
+                case ".mjs":
+                case ".wasm":
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         static string CorsHeaders(string mime)
@@ -320,16 +377,21 @@ namespace YgoRogueXbox
 
         async void Core_NavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+            lastNavStatus = e.WebErrorStatus.ToString();
+            try { lastBootUrl = sender.Source ?? lastBootUrl; } catch { }
             if (!e.IsSuccess)
             {
                 StopBootWatch();
-                ShowError("The game page failed to load (" + e.WebErrorStatus + ")." + MappedPathSuffix());
+                ShowError("The game page failed to load. Sub-step: NavigationCompleted. WebErrorStatus: " +
+                          e.WebErrorStatus + ". URL: " + lastBootUrl + "." + MappedPathSuffix() + " Press Retry.");
                 return;
             }
             navigationDone = true;
-            ArmWatchdog(GameBootTimeoutMs, "Starting the game");
+            lastBootStep = "NavigationCompleted";
+            lastBootProgressUtc = DateTime.UtcNow;
+            ArmWatchdog(BootIdleTimeoutMs, "Starting the game");
             ShowBoot("Starting the game...");
-            try { await Web.CoreWebView2.ExecuteScriptAsync(inject); } catch { }
+            try { await Web.CoreWebView2.ExecuteScriptAsync(inject); } catch (Exception ex) { lastScriptError = ex.Message; }
             nativeMouse = false;
             mouseProbeStarted = false;
             injectMouse = false;
@@ -382,18 +444,45 @@ namespace YgoRogueXbox
                 throw new InvalidOperationException("WebView2 did not restart.");
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
+            lastBootProgressUtc = bootStartedUtc;
             navigationDone = false;
-            ArmWatchdog(45000, "Loading game");
+            bootProbeOk = false;
+            lastBootStep = "Reload after browser restart";
+            ArmWatchdog(NavigationTimeoutMs, "Loading game");
             bootTimer.Start();
             core.Reload();
         }
 
-        void Watchdog_Tick(object sender, object e)
+        async void Watchdog_Tick(object sender, object e)
         {
             if (DateTime.UtcNow < watchdogDeadlineUtc) return;
+
+            var elapsed = DateTime.UtcNow - bootStartedUtc;
+            var idle = DateTime.UtcNow - lastBootProgressUtc;
+            // Xbox One can spend several minutes reading card art and starting
+            // Pyodide. Keep waiting while the game is still reporting progress,
+            // up to the hard boot cap.
+            if (navigationDone && elapsed.TotalMilliseconds < GameBootTimeoutMs)
+            {
+                // Card-art counts change often, but Pyodide can sit on one status
+                // line for minutes on Xbox One. Keep waiting while the game still
+                // shows its loading screen, up to the hard boot cap.
+                if (lastStillLoading)
+                {
+                    watchdogDeadlineUtc = DateTime.UtcNow.AddSeconds(15);
+                    return;
+                }
+                if (!bootProbeOk && idle.TotalMilliseconds < BootIdleTimeoutMs)
+                {
+                    watchdogDeadlineUtc = DateTime.UtcNow.AddSeconds(15);
+                    return;
+                }
+            }
+
             watchdog.Stop();
+            var detail = await CollectBootDiagnostics();
             StopBootWatch();
-            ShowError(watchdogPhase + " timed out." + MappedPathSuffix() + " Press Retry.");
+            ShowError(watchdogPhase + " timed out. " + detail + MappedPathSuffix() + " Press Retry.");
         }
 
         void ArmWatchdog(int ms, string phase)
@@ -403,6 +492,15 @@ namespace YgoRogueXbox
             watchdog.Start();
         }
 
+        void NoteBootProgress(string step)
+        {
+            lastBootStep = step;
+            lastBootProgressUtc = DateTime.UtcNow;
+            if (watchdog.IsEnabled)
+                watchdogDeadlineUtc = DateTime.UtcNow.AddMilliseconds(
+                    navigationDone ? BootIdleTimeoutMs : NavigationTimeoutMs);
+        }
+
         async void BootTimer_Tick(object sender, object e)
         {
             if (bootTickBusy || Web.CoreWebView2 == null) return;
@@ -410,20 +508,30 @@ namespace YgoRogueXbox
             int gen = bootGeneration;
             try
             {
-                var raw = await Web.CoreWebView2.ExecuteScriptAsync(
-                    "(function(){var loading=document.querySelector('.loading');" +
-                    "var ready=!!document.querySelector('.title,.menu-card,.startup-choice');" +
-                    "var text=(document.body&&document.body.innerText||'').replace(/\\s+/g,' ').trim();" +
-                    "var blank=!loading&&!ready&&text.length<8;" +
-                    "var count=document.querySelector('#loading-count');" +
-                    "var status=document.querySelector('#loading-status');" +
-                    "return JSON.stringify({loading:!!loading,ready:ready,blank:blank,count:count?count.textContent:'',status:status?status.textContent:''});})()");
+                var raw = await ExecuteBootScript(BootProbeScript());
                 if (gen != bootGeneration) return;
+                if (raw == null)
+                {
+                    lastScriptError = "boot check script timed out";
+                    lastBootStep = "ExecuteScriptAsync boot check";
+                    return;
+                }
 
                 var json = UnwrapScriptString(raw);
+                bootProbeOk = true;
+                lastScriptError = "";
                 bool stillLoading = json.IndexOf("\"loading\":true", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool blank = json.IndexOf("\"blank\":true", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool ready = json.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                lastStillLoading = stillLoading;
+                lastBlank = blank;
+                lastReadyState = ReadJsonField(json, "readyState");
+                lastLoadingStatus = ReadJsonField(json, "status");
+                lastLoadingCount = ReadJsonField(json, "count");
+                lastJsError = ReadJsonField(json, "jsError");
+                var href = ReadJsonField(json, "href");
+                if (!string.IsNullOrEmpty(href)) lastBootUrl = href;
+
                 // A blank document is not a finished boot. The old check treated a
                 // missing .loading node as success and left the white page on screen.
                 // Ready means the game replaced its loading screen with the menu,
@@ -438,12 +546,21 @@ namespace YgoRogueXbox
                 }
                 if (stillLoading)
                 {
-                    var live = ReadJsonField(json, "status");
+                    var live = lastLoadingStatus;
+                    var step = string.IsNullOrEmpty(live) ? "Starting the game" : live;
+                    if (!string.IsNullOrEmpty(lastLoadingCount)) step += " " + lastLoadingCount;
+                    if (step != lastBootStep) NoteBootProgress(step);
                     if (!string.IsNullOrEmpty(live)) ShowBoot(live);
                 }
+                else if (blank)
+                {
+                    lastBootStep = "blank document";
+                }
 
-                var status = ReadJsonField(json, "status");
-                if (status.IndexOf("Could not finish loading", StringComparison.OrdinalIgnoreCase) >= 0)
+                var status = lastLoadingStatus;
+                if (status.IndexOf("Could not finish loading", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    (!string.IsNullOrEmpty(lastJsError) && stillLoading &&
+                     lastJsError.IndexOf("Failed to fetch", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
                     StopBootWatch();
                     if (!bootRetried)
@@ -453,33 +570,116 @@ namespace YgoRogueXbox
                         await Start();
                         return;
                     }
-                    ShowError(status + MappedPathSuffix() + " Press Retry.");
+                    ShowError((string.IsNullOrEmpty(status) ? lastJsError : status) +
+                              MappedPathSuffix() + " Press Retry.");
                     return;
                 }
 
                 var elapsed = DateTime.UtcNow - bootStartedUtc;
-                if (elapsed.TotalMilliseconds >= GameBootTimeoutMs)
+                var idle = DateTime.UtcNow - lastBootProgressUtc;
+                if (elapsed.TotalMilliseconds >= GameBootTimeoutMs ||
+                    (navigationDone && idle.TotalMilliseconds >= BootIdleTimeoutMs && bootProbeOk && !stillLoading))
                 {
                     StopBootWatch();
                     var reason = blank
                         ? "The game page stayed blank."
                         : "The game stayed on \"Checking game files\" for too long.";
-                    ShowError(reason + " " + status + " " + ReadJsonField(json, "count") +
-                              MappedPathSuffix() + " Press Retry.");
+                    ShowError(reason + " " + FormatBootDiagnostics() + MappedPathSuffix() + " Press Retry.");
                 }
             }
             catch (Exception ex)
             {
+                lastScriptError = ex.Message;
+                lastBootStep = "ExecuteScriptAsync boot check";
                 if ((DateTime.UtcNow - bootStartedUtc).TotalMilliseconds >= GameBootTimeoutMs)
                 {
                     StopBootWatch();
-                    ShowError("The game did not finish starting. " + ex.Message + MappedPathSuffix() + " Press Retry.");
+                    ShowError("The game did not finish starting. " + FormatBootDiagnostics() +
+                              MappedPathSuffix() + " Press Retry.");
                 }
             }
             finally
             {
                 bootTickBusy = false;
             }
+        }
+
+        static string BootProbeScript()
+        {
+            return "(function(){var loading=document.querySelector('.loading');" +
+                   "var ready=!!document.querySelector('.title,.menu-card,.startup-choice');" +
+                   "var text=(document.body&&document.body.innerText||'').replace(/\\s+/g,' ').trim();" +
+                   "var blank=!loading&&!ready&&text.length<8;" +
+                   "var count=document.querySelector('#loading-count');" +
+                   "var status=document.querySelector('#loading-status');" +
+                   "var boot=window.__ygoXboxBoot||{};" +
+                   "return JSON.stringify({loading:!!loading,ready:ready,blank:blank," +
+                   "count:count?count.textContent:'',status:status?status.textContent:''," +
+                   "readyState:document.readyState||'',href:String(location.href||'')," +
+                   "jsError:boot.error||''});})()";
+        }
+
+        async Task<string> ExecuteBootScript(string script)
+        {
+            if (Web.CoreWebView2 == null) return null;
+            var run = Web.CoreWebView2.ExecuteScriptAsync(script).AsTask();
+            var finished = await Task.WhenAny(run, Task.Delay(BootScriptTimeoutMs));
+            if (finished != run) return null;
+            return await run;
+        }
+
+        async Task<string> CollectBootDiagnostics()
+        {
+            try
+            {
+                var raw = await ExecuteBootScript(BootProbeScript());
+                if (raw != null)
+                {
+                    var json = UnwrapScriptString(raw);
+                    lastStillLoading = json.IndexOf("\"loading\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                    lastBlank = json.IndexOf("\"blank\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                    lastReadyState = ReadJsonField(json, "readyState");
+                    lastLoadingStatus = ReadJsonField(json, "status");
+                    lastLoadingCount = ReadJsonField(json, "count");
+                    lastJsError = ReadJsonField(json, "jsError");
+                    var href = ReadJsonField(json, "href");
+                    if (!string.IsNullOrEmpty(href)) lastBootUrl = href;
+                    bootProbeOk = true;
+                    lastScriptError = "";
+                }
+                else if (string.IsNullOrEmpty(lastScriptError))
+                {
+                    lastScriptError = "boot check script timed out";
+                }
+            }
+            catch (Exception ex)
+            {
+                lastScriptError = ex.Message;
+            }
+            try
+            {
+                if (Web.CoreWebView2 != null && !string.IsNullOrEmpty(Web.CoreWebView2.Source))
+                    lastBootUrl = Web.CoreWebView2.Source;
+            }
+            catch { }
+            return FormatBootDiagnostics();
+        }
+
+        string FormatBootDiagnostics()
+        {
+            var parts = new List<string>();
+            parts.Add("Sub-step: " + (string.IsNullOrEmpty(lastBootStep) ? watchdogPhase : lastBootStep) + ".");
+            if (!string.IsNullOrEmpty(lastBootUrl)) parts.Add("URL: " + lastBootUrl + ".");
+            if (!string.IsNullOrEmpty(lastNavStatus)) parts.Add("WebErrorStatus: " + lastNavStatus + ".");
+            if (!string.IsNullOrEmpty(lastReadyState)) parts.Add("readyState: " + lastReadyState + ".");
+            parts.Add("navigationDone: " + (navigationDone ? "yes" : "no") + ".");
+            parts.Add("loading: " + (lastStillLoading ? "yes" : "no") + ".");
+            if (lastBlank) parts.Add("blank: yes.");
+            if (!string.IsNullOrEmpty(lastLoadingStatus)) parts.Add("status: " + lastLoadingStatus + ".");
+            if (!string.IsNullOrEmpty(lastLoadingCount)) parts.Add("count: " + lastLoadingCount + ".");
+            parts.Add("JS: " + (string.IsNullOrEmpty(lastJsError) ? "none" : lastJsError) + ".");
+            if (!string.IsNullOrEmpty(lastScriptError)) parts.Add("script: " + lastScriptError + ".");
+            return string.Join(" ", parts);
         }
 
         void StopBootWatch()
@@ -527,6 +727,12 @@ namespace YgoRogueXbox
 
         void ShowBusy(string msg)
         {
+            // A full-screen cover over a started WebView2 can stall Xbox rendering.
+            if (webReady)
+            {
+                ShowBoot(msg);
+                return;
+            }
             BootBanner.Visibility = Visibility.Collapsed;
             Status.Text = msg;
             Progress.Visibility = Visibility.Visible;
