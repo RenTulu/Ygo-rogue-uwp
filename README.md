@@ -4,7 +4,7 @@
 2. Xbox: Dev Mode -> open Device Portal in a browser -> Add -> pick the `.msix`,
    tick "Allow me to select optional packages" and add everything in `Dependencies/x64`.
 3. If install is refused, uninstall the old version first (the package version is `1.0.<build>.0`).
-4. Launch from Dev Home. If game files are missing, use **Download game files**, USB, or Choose folder.
+4. Launch from Dev Home. The package includes the game files and starts on its own.
 
 The wrapper hosts the official web build in WebView2. The game needs a modern browser engine
 (ES modules, dynamic `import()`, and WebAssembly). The old UWP WebView cannot run it and stays
@@ -22,6 +22,6 @@ Controls:
 - Mouse: move, hover, click, right-click, drag, and scroll when the Xbox delivers mouse input to the app.
   Moving the mouse shows the pointer. Using the controller hides it and returns to focus navigation.
 
-The setup and error screen can be used with the controller, keyboard, or mouse.
+The loading screen shows only progress. If a real load error happens, Retry is the only button.
 
 Personal use only. The game and its assets belong to Thronior / Konami.

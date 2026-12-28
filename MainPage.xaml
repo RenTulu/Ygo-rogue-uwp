@@ -19,17 +19,8 @@
                    Minimum="0" Maximum="100" Value="0"
                    Visibility="Collapsed" />
       <Button x:Name="RetryBtn" Content="Retry" Click="Retry_Click"
-              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12"
-              Visibility="Collapsed" UseSystemFocusVisuals="True" />
-      <Button x:Name="DlBtn" Content="Download game files" Click="Download_Click"
-              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12"
-              UseSystemFocusVisuals="True" />
-      <Button x:Name="UsbBtn" Content="Load from USB / SSD" Click="Usb_Click"
-              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12"
-              UseSystemFocusVisuals="True" />
-      <Button x:Name="PickBtn" Content="Choose game folder" Click="Pick_Click"
               FontSize="24" HorizontalAlignment="Stretch"
-              UseSystemFocusVisuals="True" />
+              Visibility="Collapsed" UseSystemFocusVisuals="True" />
     </StackPanel>
   </Grid>
 </Page>

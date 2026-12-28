@@ -279,9 +279,4 @@
     e.preventDefault();
   }, true);
 
-  function tick() {
-    markPad();
-    requestAnimationFrame(tick);
-  }
-  requestAnimationFrame(tick);
 })();

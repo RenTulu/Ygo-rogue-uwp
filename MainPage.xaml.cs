@@ -27,9 +27,8 @@ namespace YgoRogueXbox
         const string ZipUrl = "https://github.com/Thronior/ygo-rogue-duelist/releases/download/v0.2.64/web-0.2.64.zip";
         const string VirtualHost = "ygo.example";
         const int FileCheckTimeoutMs = 6 * 60 * 1000;
-        const int UsbScanTimeoutMs = 15000;
         const int DownloadTimeoutMs = 15 * 60 * 1000;
-        const int UnpackTimeoutMs = 5 * 60 * 1000;
+        const int UnpackTimeoutMs = 10 * 60 * 1000;
         const int WebViewInitTimeoutMs = 20000;
         const int GameBootTimeoutMs = 120000;
 
@@ -45,7 +44,6 @@ namespace YgoRogueXbox
         bool resourceHooked;
         bool busy;
         bool bootRetried;
-        int unresponsiveHits;
         bool recovering;
         bool nativeMouse;
         bool mouseHooked;
@@ -105,13 +103,12 @@ namespace YgoRogueXbox
             ShowBusy("Checking game files...");
             try
             {
-                var root = await WithTimeout(FindGameRoot(), FileCheckTimeoutMs, "Checking game files timed out.");
+                var root = await WithTimeout(EnsureGameFiles(), FileCheckTimeoutMs + DownloadTimeoutMs + UnpackTimeoutMs, "Preparing the game files timed out.");
                 if (root == null)
                 {
-                    ShowSetup("Game files not found. Download them, plug in a USB/SSD with the web zip (or unzipped folder) in its top folder, or choose a folder.");
+                    ShowError("The game files could not be prepared. Press Retry.");
                     return;
                 }
-                root = await StageToLocalState(root);
                 VerifyMappedFiles(root);
                 await LaunchGame(root);
             }
@@ -142,7 +139,6 @@ namespace YgoRogueXbox
 
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
-            unresponsiveHits = 0;
             bootTimer.Start();
             Web.CoreWebView2.Navigate("https://" + VirtualHost + "/index.html");
         }
@@ -323,40 +319,50 @@ namespace YgoRogueXbox
 
         async void Core_ProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs e)
         {
-            if (recovering) return;
-
+            // Xbox WebView2 reports RenderProcessUnresponsive while the renderer is
+            // only busy. Leave the game on screen and let it recover.
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
-            {
-                unresponsiveHits++;
-                // This event repeats while the renderer is stuck. Give it one cycle
-                // to recover, then reload instead of leaving a dead menu.
-                if (unresponsiveHits < 2) return;
-            }
+                return;
 
-            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive ||
-                e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+            if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited &&
+                e.ProcessFailedKind != CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                return;
+
+            if (recovering) return;
+            recovering = true;
+            try
             {
-                recovering = true;
-                unresponsiveHits = 0;
-                try
-                {
-                    ShowBusy("The game stopped responding. Reloading...");
-                    await Task.Delay(250);
-                    if (Web.CoreWebView2 != null)
-                    {
-                        Setup.Visibility = Visibility.Collapsed;
-                        Web.Visibility = Visibility.Visible;
-                        Web.CoreWebView2.Reload();
-                        recovering = false;
-                        return;
-                    }
-                }
-                catch { }
+                await RecoverBrowser();
+            }
+            catch (Exception ex)
+            {
+                ShowError("The game could not restart. " + ex.Message + " Press Retry.");
+            }
+            finally
+            {
                 recovering = false;
             }
+        }
 
-            StopBootWatch();
-            ShowError("The game browser process stopped (" + e.ProcessFailedKind + "). Press Retry.");
+        async Task RecoverBrowser()
+        {
+            // Stay on the game view. Do not open the loading overlay for a restart.
+            Setup.Visibility = Visibility.Collapsed;
+            Web.Visibility = Visibility.Visible;
+            CoreWebView2 core = null;
+            try { core = Web.CoreWebView2; } catch { core = null; }
+            if (core == null || gameRoot == null)
+            {
+                webReady = false;
+                resourceHooked = false;
+                await EnsureWebView();
+                if (gameRoot != null) MapGameFolder(gameRoot);
+                core = Web.CoreWebView2;
+            }
+            if (core == null)
+                throw new InvalidOperationException("WebView2 did not restart.");
+            core.Reload();
+            Web.Focus(FocusState.Keyboard);
         }
 
         async void BootTimer_Tick(object sender, object e)
@@ -442,19 +448,6 @@ namespace YgoRogueXbox
             return json.Substring(i, j - i);
         }
 
-        void ShowSetup(string msg)
-        {
-            StopBootWatch();
-            Status.Text = msg;
-            Progress.Visibility = Visibility.Collapsed;
-            Progress.IsIndeterminate = false;
-            Web.Visibility = Visibility.Collapsed;
-            Setup.Visibility = Visibility.Visible;
-            RetryBtn.Visibility = Visibility.Collapsed;
-            SetButtonsEnabled(true);
-            DlBtn.Focus(FocusState.Programmatic);
-        }
-
         void ShowError(string msg)
         {
             StopBootWatch();
@@ -464,7 +457,7 @@ namespace YgoRogueXbox
             Web.Visibility = Visibility.Collapsed;
             Setup.Visibility = Visibility.Visible;
             RetryBtn.Visibility = Visibility.Visible;
-            SetButtonsEnabled(true);
+            RetryBtn.IsEnabled = true;
             RetryBtn.Focus(FocusState.Programmatic);
         }
 
@@ -476,15 +469,6 @@ namespace YgoRogueXbox
             Web.Visibility = Visibility.Collapsed;
             Setup.Visibility = Visibility.Visible;
             RetryBtn.Visibility = Visibility.Collapsed;
-            SetButtonsEnabled(false);
-        }
-
-        void SetButtonsEnabled(bool enabled)
-        {
-            DlBtn.IsEnabled = enabled;
-            UsbBtn.IsEnabled = enabled;
-            PickBtn.IsEnabled = enabled;
-            RetryBtn.IsEnabled = enabled;
         }
 
         void SetProgress(string msg, double? percent)
@@ -502,7 +486,7 @@ namespace YgoRogueXbox
             }
         }
 
-        async Task<StorageFolder> FindGameRoot()
+        async Task<StorageFolder> EnsureGameFiles()
         {
             var local = await ApplicationData.Current.LocalFolder.TryGetItemAsync("Game") as StorageFolder;
             if (local != null)
@@ -511,77 +495,33 @@ namespace YgoRogueXbox
                 if (ready != null && await HasRequiredFiles(ready)) return ready;
             }
 
-            if (StorageApplicationPermissions.FutureAccessList.ContainsItem("game"))
+            var bundled = await TryGetBundledZip();
+            if (bundled != null)
             {
-                try
-                {
-                    var picked = await StorageApplicationPermissions.FutureAccessList.GetFolderAsync("game");
-                    var ready = await WithIndex(picked);
-                    if (ready != null && await HasRequiredFiles(ready))
-                        return ready;
-                }
-                catch { }
+                ShowBusy("Unpacking game files...");
+                var tmp = await bundled.CopyAsync(ApplicationData.Current.TemporaryFolder, "web.zip", NameCollisionOption.ReplaceExisting);
+                await Unpack(tmp);
+                await tmp.DeleteAsync();
+                local = await ApplicationData.Current.LocalFolder.TryGetItemAsync("Game") as StorageFolder;
+                if (local != null) return await WithIndex(local);
             }
 
-            return await FromRemovable();
+            await DownloadAndUnpack();
+            local = await ApplicationData.Current.LocalFolder.TryGetItemAsync("Game") as StorageFolder;
+            if (local == null) return null;
+            return await WithIndex(local);
         }
 
-        async Task<StorageFolder> FromRemovable()
-        {
-            var scan = ScanRemovable();
-            var finished = await Task.WhenAny(scan, Task.Delay(UsbScanTimeoutMs));
-            if (finished != scan)
-            {
-                Status.Text = "USB / SSD scan timed out.";
-                return null;
-            }
-            return await scan;
-        }
-
-        async Task<StorageFolder> ScanRemovable()
+        async Task<StorageFile> TryGetBundledZip()
         {
             try
             {
-                var drives = await KnownFolders.RemovableDevices.GetFoldersAsync();
-                foreach (var d in drives)
-                {
-                    var places = new List<StorageFolder> { d };
-                    var subs = await d.GetFoldersAsync();
-                    int n = 0;
-                    foreach (var sf in subs)
-                    {
-                        if (++n > 60) break;
-                        var nm = sf.Name.ToLowerInvariant();
-                        if (nm.Contains("ygo") || nm.Contains("rogue") || nm.Contains("game") || nm.Contains("web"))
-                            places.Add(sf);
-                    }
-                    foreach (var pl in places)
-                    {
-                        var direct = await WithIndex(pl);
-                        if (direct != null && await HasRequiredFiles(direct))
-                            return direct;
-
-                        foreach (var file in await pl.GetFilesAsync())
-                        {
-                            var fn = file.Name.ToLowerInvariant();
-                            if (fn.EndsWith(".zip") && (fn.StartsWith("web") || fn.Contains("ygo")))
-                            {
-                                SetProgress("Importing " + file.Name + " from drive...", null);
-                                var tmp = await file.CopyAsync(ApplicationData.Current.TemporaryFolder, "web.zip", NameCollisionOption.ReplaceExisting);
-                                await Unpack(tmp);
-                                await tmp.DeleteAsync();
-                                var local = await ApplicationData.Current.LocalFolder.TryGetItemAsync("Game") as StorageFolder;
-                                if (local != null) return await WithIndex(local);
-                            }
-                        }
-                    }
-                }
+                return await StorageFile.GetFileFromApplicationUriAsync(new Uri("ms-appx:///Assets/web.zip"));
             }
-            catch (Exception ex)
+            catch
             {
-                Status.Text = "Drive scan failed: " + ex.Message;
+                return null;
             }
-            return null;
         }
 
         async Task Unpack(StorageFile zip)
@@ -811,61 +751,23 @@ namespace YgoRogueXbox
 
         void ClickShellAt(double x, double y)
         {
-            foreach (var btn in ShellButtons())
+            if (RetryBtn.Visibility != Visibility.Visible || !RetryBtn.IsEnabled) return;
+            var transform = RetryBtn.TransformToVisual(this);
+            var topLeft = transform.TransformPoint(new Windows.Foundation.Point(0, 0));
+            if (x >= topLeft.X && y >= topLeft.Y &&
+                x <= topLeft.X + RetryBtn.ActualWidth && y <= topLeft.Y + RetryBtn.ActualHeight)
             {
-                if (btn.Visibility != Visibility.Visible || !btn.IsEnabled) continue;
-                var transform = btn.TransformToVisual(this);
-                var topLeft = transform.TransformPoint(new Windows.Foundation.Point(0, 0));
-                if (x >= topLeft.X && y >= topLeft.Y &&
-                    x <= topLeft.X + btn.ActualWidth && y <= topLeft.Y + btn.ActualHeight)
-                {
-                    btn.Focus(FocusState.Pointer);
-                    if (btn == RetryBtn) Retry_Click(btn, new RoutedEventArgs());
-                    else if (btn == DlBtn) Download_Click(btn, new RoutedEventArgs());
-                    else if (btn == UsbBtn) Usb_Click(btn, new RoutedEventArgs());
-                    else if (btn == PickBtn) Pick_Click(btn, new RoutedEventArgs());
-                    return;
-                }
+                RetryBtn.Focus(FocusState.Pointer);
+                Retry_Click(RetryBtn, new RoutedEventArgs());
             }
-        }
-
-        Button[] ShellButtons()
-        {
-            return new[] { RetryBtn, DlBtn, UsbBtn, PickBtn };
         }
 
         void Page_KeyDown(object sender, KeyRoutedEventArgs e)
         {
             if (Setup.Visibility != Visibility.Visible) return;
-            if (e.Key == VirtualKey.GamepadA || e.Key == VirtualKey.GamepadDPadDown ||
-                e.Key == VirtualKey.GamepadDPadUp || e.Key == VirtualKey.GamepadDPadLeft ||
-                e.Key == VirtualKey.GamepadDPadRight)
-                return;
-
-            var buttons = new List<Button>();
-            foreach (var btn in ShellButtons())
-                if (btn.Visibility == Visibility.Visible && btn.IsEnabled)
-                    buttons.Add(btn);
-            if (buttons.Count == 0) return;
-
-            int index = buttons.FindIndex(b => b.FocusState != FocusState.Unfocused);
-            if (index < 0) index = 0;
-
-            if (e.Key == VirtualKey.Down || e.Key == VirtualKey.Tab || e.Key == VirtualKey.S)
-            {
-                buttons[(index + 1) % buttons.Count].Focus(FocusState.Keyboard);
-                e.Handled = true;
-            }
-            else if (e.Key == VirtualKey.Up || e.Key == VirtualKey.W)
-            {
-                buttons[(index - 1 + buttons.Count) % buttons.Count].Focus(FocusState.Keyboard);
-                e.Handled = true;
-            }
-            else if (e.Key == VirtualKey.Enter || e.Key == VirtualKey.Space)
-            {
-                // Leave confirm to the focused XAML button so it is not clicked twice.
-                buttons[index].Focus(FocusState.Keyboard);
-            }
+            if (RetryBtn.Visibility != Visibility.Visible || !RetryBtn.IsEnabled) return;
+            if (e.Key == VirtualKey.Enter || e.Key == VirtualKey.Space || e.Key == VirtualKey.GamepadA)
+                RetryBtn.Focus(FocusState.Keyboard);
         }
 
         // ---------- buttons ----------
@@ -873,83 +775,42 @@ namespace YgoRogueXbox
         async void Retry_Click(object sender, RoutedEventArgs e)
         {
             bootRetried = false;
-            unresponsiveHits = 0;
             await Start();
         }
 
-        async void Download_Click(object sender, RoutedEventArgs e)
+        async Task DownloadAndUnpack()
         {
-            if (busy) return;
-            if (string.IsNullOrWhiteSpace(ZipUrl))
+            ShowBusy("Downloading game files...");
+            var zip = await ApplicationData.Current.TemporaryFolder.CreateFileAsync("web.zip", CreationCollisionOption.ReplaceExisting);
+            using (var cts = new CancellationTokenSource(DownloadTimeoutMs))
+            using (var resp = await Http.GetAsync(ZipUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token))
             {
-                ShowError("No download link set. Put the zip link in ZipUrl (MainPage.xaml.cs), or use Choose game folder.");
-                return;
-            }
-            busy = true;
-            try
-            {
-                ShowBusy("Downloading game files...");
-                var zip = await ApplicationData.Current.TemporaryFolder.CreateFileAsync("web.zip", CreationCollisionOption.ReplaceExisting);
-                using (var cts = new CancellationTokenSource(DownloadTimeoutMs))
-                using (var resp = await Http.GetAsync(ZipUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token))
+                resp.EnsureSuccessStatusCode();
+                var total = resp.Content.Headers.ContentLength;
+                using (var src = await resp.Content.ReadAsStreamAsync())
+                using (var dst = await zip.OpenStreamForWriteAsync())
                 {
-                    resp.EnsureSuccessStatusCode();
-                    var total = resp.Content.Headers.ContentLength;
-                    using (var src = await resp.Content.ReadAsStreamAsync())
-                    using (var dst = await zip.OpenStreamForWriteAsync())
+                    var buffer = new byte[81920];
+                    long readTotal = 0;
+                    int n;
+                    while ((n = await src.ReadAsync(buffer, 0, buffer.Length, cts.Token)) > 0)
                     {
-                        var buffer = new byte[81920];
-                        long readTotal = 0;
-                        int n;
-                        while ((n = await src.ReadAsync(buffer, 0, buffer.Length, cts.Token)) > 0)
+                        await dst.WriteAsync(buffer, 0, n, cts.Token);
+                        readTotal += n;
+                        if (total.HasValue && total.Value > 0)
                         {
-                            await dst.WriteAsync(buffer, 0, n, cts.Token);
-                            readTotal += n;
-                            if (total.HasValue && total.Value > 0)
-                            {
-                                double pct = 100.0 * readTotal / total.Value;
-                                SetProgress("Downloading game files... " + (readTotal / (1024 * 1024)) + " / " + (total.Value / (1024 * 1024)) + " MB", pct);
-                            }
-                            else
-                            {
-                                SetProgress("Downloading game files... " + (readTotal / (1024 * 1024)) + " MB", null);
-                            }
+                            double pct = 100.0 * readTotal / total.Value;
+                            SetProgress("Downloading game files... " + (readTotal / (1024 * 1024)) + " / " + (total.Value / (1024 * 1024)) + " MB", pct);
+                        }
+                        else
+                        {
+                            SetProgress("Downloading game files... " + (readTotal / (1024 * 1024)) + " MB", null);
                         }
                     }
                 }
-                await Unpack(zip);
-                await zip.DeleteAsync();
-                busy = false;
-                await Start();
             }
-            catch (OperationCanceledException)
-            {
-                ShowError("Download timed out. Check the Xbox network connection and press Retry." + MappedPathSuffix());
-            }
-            catch (Exception ex)
-            {
-                ShowError("Download failed: " + ex.Message + MappedPathSuffix());
-            }
-            finally
-            {
-                busy = false;
-            }
-        }
-
-        async void Usb_Click(object sender, RoutedEventArgs e)
-        {
-            await Start();
-        }
-
-        async void Pick_Click(object sender, RoutedEventArgs e)
-        {
-            if (busy) return;
-            var p = new FolderPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
-            p.FileTypeFilter.Add("*");
-            var f = await p.PickSingleFolderAsync();
-            if (f == null) return;
-            StorageApplicationPermissions.FutureAccessList.AddOrReplace("game", f);
-            await Start();
+            await Unpack(zip);
+            await zip.DeleteAsync();
         }
     }
 }

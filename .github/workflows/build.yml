@@ -21,6 +21,16 @@ jobs:
           Write-Host "Using SDK $v"
           "SDKVER=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
 
+      - name: Download the official web build
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:GITHUB_WORKSPACE "Assets\web.zip"
+          Invoke-WebRequest -Uri "https://github.com/Thronior/ygo-rogue-duelist/releases/download/v0.2.64/web-0.2.64.zip" -OutFile $zip
+          if (-not (Test-Path $zip) -or (Get-Item $zip).Length -lt 1000000) {
+            throw "The official web zip did not download."
+          }
+          Write-Host "Bundled web zip $((Get-Item $zip).Length) bytes"
+
       - name: Set version
         shell: pwsh
         run: |
@@ -65,6 +75,12 @@ jobs:
           $appx = Get-ChildItem -Path $deps.FullName -Filter *.appx
           if (-not $appx) { throw "Dependencies\x64 has no .appx files." }
           if (-not (Test-Path "$env:GITHUB_WORKSPACE\YgoRogueXbox.cer")) { throw "YgoRogueXbox.cer is missing." }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $pkg = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+          try {
+            $bundled = $pkg.Entries | Where-Object { $_.FullName -replace '\\','/' -match 'Assets/web\.zip$' }
+            if (-not $bundled) { throw "The msix does not contain Assets/web.zip." }
+          } finally { $pkg.Dispose() }
           Write-Host "Package: $($msix.FullName)"
           Write-Host "Dependencies:"
           $appx | ForEach-Object { Write-Host "  $($_.Name)" }

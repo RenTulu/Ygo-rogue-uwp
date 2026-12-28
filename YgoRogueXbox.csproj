@@ -55,6 +55,7 @@
     <AppxManifest Include="Package.appxmanifest"><SubType>Designer</SubType></AppxManifest>
     <Content Include="Assets\*.png" />
     <Content Include="Assets\inject.js" />
+    <Content Include="Assets\web.zip" Condition="Exists('Assets\web.zip')" />
     <EmbeddedResource Include="Properties\Default.rd.xml" />
   </ItemGroup>
   <ItemGroup>
