@@ -1,26 +1,25 @@
 name: Build Xbox UWP package
+
 on:
+  workflow_dispatch:
   push:
     branches: [main]
-  workflow_dispatch:
+  pull_request:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - uses: microsoft/setup-msbuild@v2
 
-      - name: Detect installed Windows SDK
+      - name: Set version
         shell: pwsh
         run: |
-          $v = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\Platforms\UAP" |
-               Sort-Object { [version]$_.Name } -Descending |
-               Select-Object -First 1 -ExpandProperty Name
-          Write-Host "Using SDK $v"
-          "SDKVER=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+          (Get-Content Package.appxmanifest) -replace 'Version="1\.0\.0\.0"', 'Version="1.0.${{ github.run_number }}.0"' | Set-Content Package.appxmanifest
 
-      - name: Create self-signed certificate
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Create signing certificate
         shell: pwsh
         run: |
           $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=YgoRogueXbox" `
@@ -31,17 +30,17 @@ jobs:
           Export-PfxCertificate -Cert $cert -FilePath "$env:GITHUB_WORKSPACE\key.pfx" -Password $pw
           Export-Certificate -Cert $cert -FilePath "$env:GITHUB_WORKSPACE\YgoRogueXbox.cer"
 
+      - name: Restore
+        run: msbuild YgoRogueXbox.csproj -t:Restore -p:Configuration=Debug -p:Platform=x64
+
       - name: Build and package (x64)
-        shell: cmd
-        run: >
-          msbuild YgoRogueXbox.csproj /restore /p:Configuration=Release /p:Platform=x64
-          /p:TargetPlatformVersion=%SDKVER%
-          /p:GenerateAppxPackageOnBuild=true /p:AppxBundle=Never
-          /p:UapAppxPackageBuildMode=SideloadOnly
-          /p:AppxPackageDir=%GITHUB_WORKSPACE%\out\
-          /p:AppxPackageSigningEnabled=true
-          /p:PackageCertificateKeyFile=%GITHUB_WORKSPACE%\key.pfx
-          /p:PackageCertificatePassword=ygo
+        shell: pwsh
+        run: |
+          msbuild YgoRogueXbox.csproj /p:Configuration=Debug /p:Platform=x64 /p:AppxBundle=Never /p:UapAppxPackageBuildMode=SideloadOnly /p:AppxPackageSigningEnabled=true /p:PackageCertificateKeyFile="$env:GITHUB_WORKSPACE\key.pfx" /p:PackageCertificatePassword=ygo "/p:AppxPackageDir=$($PWD.Path)\out\"
+
+      - name: Package install zip
+        shell: pwsh
+        run: Compress-Archive -Path out\*, YgoRogueXbox.cer -DestinationPath YgoRogueXbox-x64.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
@@ -49,3 +48,4 @@ jobs:
           path: |
             out/**
             YgoRogueXbox.cer
+            YgoRogueXbox-x64.zip

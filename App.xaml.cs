@@ -1,4 +1,3 @@
-using Windows.ApplicationModel;
 using Windows.ApplicationModel.Activation;
 using Windows.UI.ViewManagement;
 using Windows.UI.Xaml;
@@ -11,25 +10,26 @@ namespace YgoRogueXbox
         public App()
         {
             InitializeComponent();
-            // Turn off Xbox's built-in "mouse mode" so the game receives real gamepad input.
+            // Keep Xbox from drawing its mouse-mode pointer over the game.
             RequiresPointerMode = ApplicationRequiresPointerMode.WhenRequested;
-            Suspending += (s, e) => { var d = e.SuspendingOperation.GetDeferral(); d.Complete(); };
         }
 
-        void Init(string args)
+        protected override void OnLaunched(LaunchActivatedEventArgs e)
         {
-            ApplicationViewScaling.TrySetDisableLayoutScaling(true);
             var frame = Window.Current.Content as Frame;
             if (frame == null)
             {
                 frame = new Frame();
                 Window.Current.Content = frame;
             }
-            if (frame.Content == null) frame.Navigate(typeof(MainPage), args);
+            if (frame.Content == null)
+            {
+                frame.Navigate(typeof(MainPage), e.Arguments);
+            }
+
+            ApplicationViewScaling.TrySetDisableLayoutScaling(true);
+            ApplicationView.GetForCurrentView().SetDesiredBoundsMode(ApplicationViewBoundsMode.UseCoreWindow);
             Window.Current.Activate();
         }
-
-        protected override void OnLaunched(LaunchActivatedEventArgs e) { Init(e.Arguments); }
-        protected override void OnFileActivated(FileActivatedEventArgs e) { Init(null); }
     }
 }
