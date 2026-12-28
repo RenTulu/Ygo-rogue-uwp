@@ -10,7 +10,6 @@
                    HorizontalAlignment="Stretch"
                    VerticalAlignment="Stretch"
                    IsTabStop="True"
-                   DefaultBackgroundColor="Black"
                    RequiresPointer="Never" />
     <Grid x:Name="Setup" Visibility="Collapsed" Background="Black">
       <StackPanel MaxWidth="900"

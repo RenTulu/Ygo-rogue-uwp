@@ -163,7 +163,6 @@ namespace YgoRogueXbox
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
-            try { Web.DefaultBackgroundColor = Windows.UI.Colors.Black; } catch { }
             try { core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
             core.NavigationCompleted += Core_NavigationCompleted;
             core.ProcessFailed += Core_ProcessFailed;
