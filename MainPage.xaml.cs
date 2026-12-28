@@ -132,10 +132,13 @@ namespace YgoRogueXbox
             // module import. A first-launch race showed up as a mobile.js fetch error.
             await Task.Delay(200);
 
-            Setup.Visibility = Visibility.Collapsed;
+            // Keep the dark loading cover up until the game has actually painted.
+            // WebView2's default page is blank white, and hiding the cover early
+            // left Xbox One sitting on that blank screen.
             Web.Visibility = Visibility.Visible;
-            Progress.Visibility = Visibility.Collapsed;
-            Web.Focus(FocusState.Keyboard);
+            Setup.Visibility = Visibility.Visible;
+            Progress.Visibility = Visibility.Visible;
+            Status.Text = "Starting the game...";
 
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
@@ -160,6 +163,7 @@ namespace YgoRogueXbox
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
+            try { Web.DefaultBackgroundColor = Windows.UI.Colors.Black; } catch { }
             try { core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal; } catch { }
             core.NavigationCompleted += Core_NavigationCompleted;
             core.ProcessFailed += Core_ProcessFailed;
@@ -285,13 +289,19 @@ namespace YgoRogueXbox
             if (string.IsNullOrEmpty(root.Path))
                 throw new InvalidOperationException("The game folder has no filesystem path.");
             mappedPath = root.Path;
+            if (!MappedFilesPresent(root))
+                throw new FileNotFoundException("Required game files are missing at the mapped path.", mappedPath);
+        }
+
+        static bool MappedFilesPresent(StorageFolder root)
+        {
+            if (root == null || string.IsNullOrEmpty(root.Path)) return false;
             string[] needed = { "index.html", "web-boot.js", "mobile.js", "pwa.js", "mobile.css" };
             foreach (var name in needed)
             {
-                var full = Path.Combine(mappedPath, name);
-                if (!File.Exists(full))
-                    throw new FileNotFoundException("Missing " + name + " at the mapped path.", full);
+                if (!File.Exists(Path.Combine(root.Path, name))) return false;
             }
+            return true;
         }
 
         string MappedPathSuffix()
@@ -346,9 +356,10 @@ namespace YgoRogueXbox
 
         async Task RecoverBrowser()
         {
-            // Stay on the game view. Do not open the loading overlay for a restart.
-            Setup.Visibility = Visibility.Collapsed;
+            // Cover the restart so a blank WebView page cannot sit on screen.
+            ShowBusy("Restarting the game...");
             Web.Visibility = Visibility.Visible;
+            Setup.Visibility = Visibility.Visible;
             CoreWebView2 core = null;
             try { core = Web.CoreWebView2; } catch { core = null; }
             if (core == null || gameRoot == null)
@@ -361,8 +372,10 @@ namespace YgoRogueXbox
             }
             if (core == null)
                 throw new InvalidOperationException("WebView2 did not restart.");
+            bootGeneration++;
+            bootStartedUtc = DateTime.UtcNow;
+            bootTimer.Start();
             core.Reload();
-            Web.Focus(FocusState.Keyboard);
         }
 
         async void BootTimer_Tick(object sender, object e)
@@ -373,17 +386,33 @@ namespace YgoRogueXbox
             {
                 var raw = await Web.CoreWebView2.ExecuteScriptAsync(
                     "(function(){var loading=document.querySelector('.loading');" +
+                    "var ready=!!document.querySelector('.title,.menu-card,.startup-choice');" +
+                    "var text=(document.body&&document.body.innerText||'').replace(/\\s+/g,' ').trim();" +
+                    "var blank=!loading&&!ready&&text.length<8;" +
                     "var count=document.querySelector('#loading-count');" +
                     "var status=document.querySelector('#loading-status');" +
-                    "return JSON.stringify({loading:!!loading,count:count?count.textContent:'',status:status?status.textContent:''});})()");
+                    "return JSON.stringify({loading:!!loading,ready:ready,blank:blank,count:count?count.textContent:'',status:status?status.textContent:''});})()");
                 if (gen != bootGeneration) return;
 
                 var json = UnwrapScriptString(raw);
                 bool stillLoading = json.IndexOf("\"loading\":true", StringComparison.OrdinalIgnoreCase) >= 0;
-                if (!stillLoading)
+                bool blank = json.IndexOf("\"blank\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                bool ready = json.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0;
+                // A blank document is not a finished boot. The old check treated a
+                // missing .loading node as success and left the white page on screen.
+                if (!stillLoading && !blank && (ready || json.IndexOf("\"blank\":false", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
                     StopBootWatch();
+                    Setup.Visibility = Visibility.Collapsed;
+                    Progress.Visibility = Visibility.Collapsed;
+                    Web.Visibility = Visibility.Visible;
+                    Web.Focus(FocusState.Keyboard);
                     return;
+                }
+                if (stillLoading)
+                {
+                    var live = ReadJsonField(json, "status");
+                    if (!string.IsNullOrEmpty(live)) Status.Text = live;
                 }
 
                 var status = ReadJsonField(json, "status");
@@ -405,17 +434,19 @@ namespace YgoRogueXbox
                 if (elapsed.TotalMilliseconds >= GameBootTimeoutMs)
                 {
                     StopBootWatch();
-                    ShowError("The game stayed on \"Checking game files\" for too long. " +
-                              status + " " + ReadJsonField(json, "count") +
+                    var reason = blank
+                        ? "The game page stayed blank."
+                        : "The game stayed on \"Checking game files\" for too long.";
+                    ShowError(reason + " " + status + " " + ReadJsonField(json, "count") +
                               MappedPathSuffix() + " Press Retry.");
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 if ((DateTime.UtcNow - bootStartedUtc).TotalMilliseconds >= GameBootTimeoutMs)
                 {
                     StopBootWatch();
-                    ShowError("The game did not finish starting." + MappedPathSuffix() + " Press Retry.");
+                    ShowError("The game did not finish starting. " + ex.Message + MappedPathSuffix() + " Press Retry.");
                 }
             }
         }
@@ -492,18 +523,26 @@ namespace YgoRogueXbox
             if (local != null)
             {
                 var ready = await WithIndex(local);
-                if (ready != null && await HasRequiredFiles(ready)) return ready;
+                if (ready != null && await HasRequiredFiles(ready) && MappedFilesPresent(ready))
+                    return ready;
             }
 
             var bundled = await TryGetBundledZip();
             if (bundled != null)
             {
                 ShowBusy("Unpacking game files...");
-                var tmp = await bundled.CopyAsync(ApplicationData.Current.TemporaryFolder, "web.zip", NameCollisionOption.ReplaceExisting);
+                // Keep the zip in LocalState. Xbox One temp storage is a poor place
+                // for a 240 MB copy, and a partial unpack must not be reused.
+                var tmp = await bundled.CopyAsync(ApplicationData.Current.LocalFolder, "web.zip", NameCollisionOption.ReplaceExisting);
                 await Unpack(tmp);
                 await tmp.DeleteAsync();
                 local = await ApplicationData.Current.LocalFolder.TryGetItemAsync("Game") as StorageFolder;
-                if (local != null) return await WithIndex(local);
+                if (local != null)
+                {
+                    var unpacked = await WithIndex(local);
+                    if (unpacked != null && MappedFilesPresent(unpacked)) return unpacked;
+                }
+                throw new InvalidOperationException("The bundled game files unpacked, but required files are missing.");
             }
 
             await DownloadAndUnpack();

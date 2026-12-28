@@ -5,22 +5,25 @@
       Background="Black"
       IsTabStop="True"
       XYFocusKeyboardNavigation="Enabled">
-  <Grid>
+  <Grid Background="Black">
     <muxc:WebView2 x:Name="Web"
                    HorizontalAlignment="Stretch"
                    VerticalAlignment="Stretch"
                    IsTabStop="True"
+                   DefaultBackgroundColor="Black"
                    RequiresPointer="Never" />
-    <StackPanel x:Name="Setup" Visibility="Collapsed" MaxWidth="900"
-                HorizontalAlignment="Center" VerticalAlignment="Center" Padding="40">
-      <TextBlock x:Name="Status" FontSize="26" TextWrapping="Wrap" Margin="0,0,0,16"
-                 Foreground="White" />
-      <ProgressBar x:Name="Progress" Height="12" Margin="0,0,0,24"
-                   Minimum="0" Maximum="100" Value="0"
-                   Visibility="Collapsed" />
-      <Button x:Name="RetryBtn" Content="Retry" Click="Retry_Click"
-              FontSize="24" HorizontalAlignment="Stretch"
-              Visibility="Collapsed" UseSystemFocusVisuals="True" />
-    </StackPanel>
+    <Grid x:Name="Setup" Visibility="Collapsed" Background="Black">
+      <StackPanel MaxWidth="900"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" Padding="40">
+        <TextBlock x:Name="Status" FontSize="26" TextWrapping="Wrap" Margin="0,0,0,16"
+                   Foreground="White" />
+        <ProgressBar x:Name="Progress" Height="12" Margin="0,0,0,24"
+                     Minimum="0" Maximum="100" Value="0"
+                     Visibility="Collapsed" />
+        <Button x:Name="RetryBtn" Content="Retry" Click="Retry_Click"
+                FontSize="24" HorizontalAlignment="Stretch"
+                Visibility="Collapsed" UseSystemFocusVisuals="True" />
+      </StackPanel>
+    </Grid>
   </Grid>
 </Page>
