@@ -1,11 +1,14 @@
 # YGO Rogue Duelist – Xbox Dev Mode wrapper (personal use)
 
-1. Edit `GameUrl` in `MainPage.xaml.cs` to the game's direct URL
-   (open the itch page, press Run game, then inspect the iframe `src`).
-2. Push to GitHub. Actions builds the package -> download the artifact.
-3. Xbox: Dev Mode -> open Device Portal in a browser -> Add -> pick the .appx,
+1. Push to GitHub. Actions builds the package -> download the artifact.
+2. Xbox: Dev Mode -> open Device Portal in a browser -> Add -> pick the `.msix`,
    tick "Allow me to select optional packages" and add everything in `Dependencies/x64`.
-4. Launch from "My games & apps" -> Dev Home / Dev apps.
+3. If install is refused, uninstall the old version first (the package version is `1.0.<build>.0`).
+4. Launch from Dev Home. If game files are missing, use **Download game files**, USB, or Choose folder.
+
+The wrapper hosts the official web build in WebView2. The game needs a modern browser engine
+(ES modules, dynamic `import()`, and WebAssembly). The old UWP WebView cannot run it and stays
+on the "Checking game files…" screen.
 
 Controls: Mouse/keyboard = custom cursor shows when you move the mouse, hides on keyboard nav / controller.
 Controller = game's own controller support. View/Back button toggles a virtual pointer

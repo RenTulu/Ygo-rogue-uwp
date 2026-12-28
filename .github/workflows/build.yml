@@ -2,11 +2,12 @@ name: Build Xbox UWP package
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
@@ -19,6 +20,14 @@ jobs:
                Select-Object -First 1 -ExpandProperty Name
           Write-Host "Using SDK $v"
           "SDKVER=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Set version
+        shell: pwsh
+        run: |
+          $version = "1.0.$($env:GITHUB_RUN_NUMBER).0"
+          Write-Host "Package version $version"
+          (Get-Content Package.appxmanifest) -replace 'Version="1\.0\.0\.0"', "Version=`"$version`"" |
+            Set-Content Package.appxmanifest
 
       - name: Create self-signed certificate
         shell: pwsh
@@ -42,6 +51,23 @@ jobs:
           /p:AppxPackageSigningEnabled=true
           /p:PackageCertificateKeyFile=%GITHUB_WORKSPACE%\key.pfx
           /p:PackageCertificatePassword=ygo
+          /p:UseDotNetNativeToolchain=false
+
+      - name: Verify sideload layout
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem -Path out -Recurse -Filter *.msix | Select-Object -First 1
+          $deps = Get-ChildItem -Path out -Recurse -Directory -Filter x64 |
+                  Where-Object { $_.FullName -match '[\\/]Dependencies[\\/]x64$' } |
+                  Select-Object -First 1
+          if (-not $msix) { throw "No .msix package was produced." }
+          if (-not $deps) { throw "Dependencies\x64 folder is missing." }
+          $appx = Get-ChildItem -Path $deps.FullName -Filter *.appx
+          if (-not $appx) { throw "Dependencies\x64 has no .appx files." }
+          if (-not (Test-Path "$env:GITHUB_WORKSPACE\YgoRogueXbox.cer")) { throw "YgoRogueXbox.cer is missing." }
+          Write-Host "Package: $($msix.FullName)"
+          Write-Host "Dependencies:"
+          $appx | ForEach-Object { Write-Host "  $($_.Name)" }
 
       - uses: actions/upload-artifact@v4
         with:
