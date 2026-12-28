@@ -24,5 +24,9 @@
                 Visibility="Collapsed" UseSystemFocusVisuals="True" />
       </StackPanel>
     </Grid>
+    <Border x:Name="BootBanner" Visibility="Collapsed" VerticalAlignment="Top"
+            Background="Black" Padding="16,10">
+      <TextBlock x:Name="BootStatus" FontSize="20" Foreground="White" TextWrapping="Wrap" />
+    </Border>
   </Grid>
 </Page>

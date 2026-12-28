@@ -38,8 +38,13 @@ namespace YgoRogueXbox
         StorageFolder gameRoot;
         string mappedPath = "";
         DispatcherTimer bootTimer;
+        DispatcherTimer watchdog;
         DateTime bootStartedUtc;
+        DateTime watchdogDeadlineUtc;
+        string watchdogPhase = "";
         int bootGeneration;
+        bool bootTickBusy;
+        bool navigationDone;
         bool webReady;
         bool resourceHooked;
         bool busy;
@@ -68,6 +73,8 @@ namespace YgoRogueXbox
 
             bootTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             bootTimer.Tick += BootTimer_Tick;
+            watchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            watchdog.Tick += Watchdog_Tick;
 
             Loaded += async (s, e) =>
             {
@@ -125,23 +132,22 @@ namespace YgoRogueXbox
         async Task LaunchGame(StorageFolder root)
         {
             gameRoot = root;
-            ShowBusy("Starting the game...");
+            // WebView2 on Xbox does not finish starting, or finish loading, while
+            // the control is collapsed or fully covered. Keep it visible and only
+            // show a status strip until the game UI is actually on screen.
+            ShowBoot("Starting browser engine...");
+            Web.Visibility = Visibility.Visible;
             await EnsureWebView();
             MapGameFolder(root);
             // Give the virtual-host mapping a moment to settle before the first
             // module import. A first-launch race showed up as a mobile.js fetch error.
             await Task.Delay(200);
 
-            // Keep the dark loading cover up until the game has actually painted.
-            // WebView2's default page is blank white, and hiding the cover early
-            // left Xbox One sitting on that blank screen.
-            Web.Visibility = Visibility.Visible;
-            Setup.Visibility = Visibility.Visible;
-            Progress.Visibility = Visibility.Visible;
-            Status.Text = "Starting the game...";
-
+            ShowBoot("Loading game...");
+            navigationDone = false;
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
+            ArmWatchdog(45000, "Loading game");
             bootTimer.Start();
             Web.CoreWebView2.Navigate("https://" + VirtualHost + "/index.html");
         }
@@ -150,6 +156,7 @@ namespace YgoRogueXbox
         {
             if (webReady && Web.CoreWebView2 != null) return;
 
+            Web.Visibility = Visibility.Visible;
             var init = Web.EnsureCoreWebView2Async().AsTask();
             var finished = await Task.WhenAny(init, Task.Delay(WebViewInitTimeoutMs));
             if (finished != init)
@@ -319,6 +326,9 @@ namespace YgoRogueXbox
                 ShowError("The game page failed to load (" + e.WebErrorStatus + ")." + MappedPathSuffix());
                 return;
             }
+            navigationDone = true;
+            ArmWatchdog(GameBootTimeoutMs, "Starting the game");
+            ShowBoot("Starting the game...");
             try { await Web.CoreWebView2.ExecuteScriptAsync(inject); } catch { }
             nativeMouse = false;
             mouseProbeStarted = false;
@@ -356,9 +366,8 @@ namespace YgoRogueXbox
         async Task RecoverBrowser()
         {
             // Cover the restart so a blank WebView page cannot sit on screen.
-            ShowBusy("Restarting the game...");
+            ShowBoot("Restarting the game...");
             Web.Visibility = Visibility.Visible;
-            Setup.Visibility = Visibility.Visible;
             CoreWebView2 core = null;
             try { core = Web.CoreWebView2; } catch { core = null; }
             if (core == null || gameRoot == null)
@@ -373,13 +382,31 @@ namespace YgoRogueXbox
                 throw new InvalidOperationException("WebView2 did not restart.");
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
+            navigationDone = false;
+            ArmWatchdog(45000, "Loading game");
             bootTimer.Start();
             core.Reload();
         }
 
+        void Watchdog_Tick(object sender, object e)
+        {
+            if (DateTime.UtcNow < watchdogDeadlineUtc) return;
+            watchdog.Stop();
+            StopBootWatch();
+            ShowError(watchdogPhase + " timed out." + MappedPathSuffix() + " Press Retry.");
+        }
+
+        void ArmWatchdog(int ms, string phase)
+        {
+            watchdogPhase = phase;
+            watchdogDeadlineUtc = DateTime.UtcNow.AddMilliseconds(ms);
+            watchdog.Start();
+        }
+
         async void BootTimer_Tick(object sender, object e)
         {
-            if (Web.CoreWebView2 == null) return;
+            if (bootTickBusy || Web.CoreWebView2 == null) return;
+            bootTickBusy = true;
             int gen = bootGeneration;
             try
             {
@@ -399,11 +426,12 @@ namespace YgoRogueXbox
                 bool ready = json.IndexOf("\"ready\":true", StringComparison.OrdinalIgnoreCase) >= 0;
                 // A blank document is not a finished boot. The old check treated a
                 // missing .loading node as success and left the white page on screen.
-                if (!stillLoading && !blank && (ready || json.IndexOf("\"blank\":false", StringComparison.OrdinalIgnoreCase) >= 0))
+                // Ready means the game replaced its loading screen with the menu,
+                // the preload choice, or another real screen. A blank page is not ready.
+                if (!blank && (ready || (!stillLoading && navigationDone)))
                 {
                     StopBootWatch();
-                    Setup.Visibility = Visibility.Collapsed;
-                    Progress.Visibility = Visibility.Collapsed;
+                    HideBoot();
                     Web.Visibility = Visibility.Visible;
                     Web.Focus(FocusState.Keyboard);
                     return;
@@ -411,7 +439,7 @@ namespace YgoRogueXbox
                 if (stillLoading)
                 {
                     var live = ReadJsonField(json, "status");
-                    if (!string.IsNullOrEmpty(live)) Status.Text = live;
+                    if (!string.IsNullOrEmpty(live)) ShowBoot(live);
                 }
 
                 var status = ReadJsonField(json, "status");
@@ -448,11 +476,16 @@ namespace YgoRogueXbox
                     ShowError("The game did not finish starting. " + ex.Message + MappedPathSuffix() + " Press Retry.");
                 }
             }
+            finally
+            {
+                bootTickBusy = false;
+            }
         }
 
         void StopBootWatch()
         {
             bootTimer.Stop();
+            watchdog.Stop();
             bootGeneration++;
         }
 
@@ -481,6 +514,7 @@ namespace YgoRogueXbox
         void ShowError(string msg)
         {
             StopBootWatch();
+            BootBanner.Visibility = Visibility.Collapsed;
             Status.Text = msg;
             Progress.Visibility = Visibility.Collapsed;
             Progress.IsIndeterminate = false;
@@ -493,12 +527,28 @@ namespace YgoRogueXbox
 
         void ShowBusy(string msg)
         {
+            BootBanner.Visibility = Visibility.Collapsed;
             Status.Text = msg;
             Progress.Visibility = Visibility.Visible;
             Progress.IsIndeterminate = true;
             Web.Visibility = Visibility.Collapsed;
             Setup.Visibility = Visibility.Visible;
             RetryBtn.Visibility = Visibility.Collapsed;
+        }
+
+        void ShowBoot(string msg)
+        {
+            Setup.Visibility = Visibility.Collapsed;
+            RetryBtn.Visibility = Visibility.Collapsed;
+            BootStatus.Text = msg;
+            BootBanner.Visibility = Visibility.Visible;
+            Web.Visibility = Visibility.Visible;
+        }
+
+        void HideBoot()
+        {
+            BootBanner.Visibility = Visibility.Collapsed;
+            Setup.Visibility = Visibility.Collapsed;
         }
 
         void SetProgress(string msg, double? percent)
