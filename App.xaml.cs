@@ -11,7 +11,9 @@ namespace YgoRogueXbox
         public App()
         {
             InitializeComponent();
-            // Turn off Xbox's built-in "mouse mode" so the game receives real gamepad input.
+            // Keep Xbox mouse mode off so the controller stays on focus navigation
+            // and never turns into a cursor. A physical USB mouse is separate from
+            // that gamepad cursor and is handled by the page and WebView2.
             RequiresPointerMode = ApplicationRequiresPointerMode.WhenRequested;
             Suspending += (s, e) => { var d = e.SuspendingOperation.GetDeferral(); d.Complete(); };
         }
