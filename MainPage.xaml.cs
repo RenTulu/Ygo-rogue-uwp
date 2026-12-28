@@ -6,14 +6,18 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
+using Windows.Devices.Input;
 using Windows.Storage;
 using Windows.Storage.AccessCache;
 using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
+using Windows.System;
 using Windows.UI.Core;
+using Windows.UI.Input;
 using Windows.UI.ViewManagement;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Input;
 
 namespace YgoRogueXbox
 {
@@ -43,6 +47,16 @@ namespace YgoRogueXbox
         bool bootRetried;
         int unresponsiveHits;
         bool recovering;
+        bool nativeMouse;
+        bool mouseHooked;
+        bool drivingMouse;
+        bool mouseProbeStarted;
+        bool injectMouse;
+        double mouseX = 960;
+        double mouseY = 540;
+        int mouseButtons;
+        DateTime lastMouseSendUtc;
+        DateTime lastAbsoluteMouseUtc;
 
         public MainPage()
         {
@@ -51,6 +65,8 @@ namespace YgoRogueXbox
             ElementSoundPlayer.State = ElementSoundPlayerState.Off;
             ApplicationView.GetForCurrentView().SetDesiredBoundsMode(ApplicationViewBoundsMode.UseCoreWindow);
             SystemNavigationManager.GetForCurrentView().BackRequested += (s, e) => e.Handled = true;
+            KeyDown += Page_KeyDown;
+            HookMouse();
 
             bootTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
             bootTimer.Tick += BootTimer_Tick;
@@ -122,7 +138,7 @@ namespace YgoRogueXbox
             Setup.Visibility = Visibility.Collapsed;
             Web.Visibility = Visibility.Visible;
             Progress.Visibility = Visibility.Collapsed;
-            Web.Focus(FocusState.Programmatic);
+            Web.Focus(FocusState.Keyboard);
 
             bootGeneration++;
             bootStartedUtc = DateTime.UtcNow;
@@ -152,6 +168,7 @@ namespace YgoRogueXbox
             core.NavigationCompleted += Core_NavigationCompleted;
             core.ProcessFailed += Core_ProcessFailed;
             core.NewWindowRequested += (s, e) => e.Handled = true;
+            core.WebMessageReceived += Core_WebMessageReceived;
             if (!resourceHooked)
             {
                 // Mapping serves images and CSS in the WebView2 process. Module
@@ -298,7 +315,10 @@ namespace YgoRogueXbox
                 return;
             }
             try { await Web.CoreWebView2.ExecuteScriptAsync(inject); } catch { }
-            Web.Focus(FocusState.Programmatic);
+            nativeMouse = false;
+            mouseProbeStarted = false;
+            injectMouse = false;
+            Web.Focus(FocusState.Keyboard);
         }
 
         async void Core_ProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs e)
@@ -648,6 +668,204 @@ namespace YgoRogueXbox
             var finished = await Task.WhenAny(task, Task.Delay(ms));
             if (finished != task) throw new TimeoutException(message);
             return await task;
+        }
+
+        // ---------- keyboard, mouse, controller shell ----------
+
+        void Core_WebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            try
+            {
+                if (e.TryGetWebMessageAsString() == "native-mouse")
+                {
+                    nativeMouse = true;
+                    injectMouse = false;
+                }
+            }
+            catch { }
+        }
+
+        void HookMouse()
+        {
+            if (mouseHooked) return;
+            mouseHooked = true;
+            var window = Window.Current.CoreWindow;
+            window.PointerMoved += Core_PointerMoved;
+            window.PointerPressed += Core_PointerPressed;
+            window.PointerReleased += Core_PointerReleased;
+            window.PointerWheelChanged += Core_PointerWheelChanged;
+            try { MouseDevice.GetForCurrentView().MouseMoved += Mouse_Moved; } catch { }
+        }
+
+        static bool IsMouse(PointerPoint point)
+        {
+            return point != null && point.PointerDevice != null &&
+                   point.PointerDevice.PointerDeviceType == PointerDeviceType.Mouse;
+        }
+
+        void Core_PointerMoved(CoreWindow sender, PointerEventArgs e)
+        {
+            if (!IsMouse(e.CurrentPoint)) return;
+            lastAbsoluteMouseUtc = DateTime.UtcNow;
+            drivingMouse = false;
+            NoteMouse(e.CurrentPoint.Position.X, e.CurrentPoint.Position.Y, mouseButtons, "move", 0);
+        }
+
+        void Core_PointerPressed(CoreWindow sender, PointerEventArgs e)
+        {
+            if (!IsMouse(e.CurrentPoint)) return;
+            if (!drivingMouse) lastAbsoluteMouseUtc = DateTime.UtcNow;
+            mouseButtons = ButtonsFrom(e.CurrentPoint);
+            var x = drivingMouse ? mouseX : e.CurrentPoint.Position.X;
+            var y = drivingMouse ? mouseY : e.CurrentPoint.Position.Y;
+            NoteMouse(x, y, mouseButtons, "down", 0);
+            // Native pointer events already click XAML buttons. Only synthesize a
+            // shell click when the mouse is being driven from movement deltas.
+            if (drivingMouse && Setup.Visibility == Visibility.Visible)
+                ClickShellAt(x, y);
+        }
+
+        void Core_PointerReleased(CoreWindow sender, PointerEventArgs e)
+        {
+            if (!IsMouse(e.CurrentPoint)) return;
+            if (!drivingMouse) lastAbsoluteMouseUtc = DateTime.UtcNow;
+            var released = mouseButtons;
+            mouseButtons = ButtonsFrom(e.CurrentPoint);
+            var x = drivingMouse ? mouseX : e.CurrentPoint.Position.X;
+            var y = drivingMouse ? mouseY : e.CurrentPoint.Position.Y;
+            NoteMouse(x, y, mouseButtons, "up", released);
+        }
+
+        void Core_PointerWheelChanged(CoreWindow sender, PointerEventArgs e)
+        {
+            if (!IsMouse(e.CurrentPoint)) return;
+            if (!drivingMouse) lastAbsoluteMouseUtc = DateTime.UtcNow;
+            var x = drivingMouse ? mouseX : e.CurrentPoint.Position.X;
+            var y = drivingMouse ? mouseY : e.CurrentPoint.Position.Y;
+            NoteMouse(x, y, mouseButtons, "wheel", e.CurrentPoint.Properties.MouseWheelDelta);
+        }
+
+        void Mouse_Moved(MouseDevice sender, MouseEventArgs e)
+        {
+            // Absolute pointer events are preferred. Deltas are the fallback when
+            // Xbox reports mouse motion without a cursor position.
+            if (nativeMouse) return;
+            if ((DateTime.UtcNow - lastAbsoluteMouseUtc).TotalMilliseconds < 250) return;
+            drivingMouse = true;
+            mouseX = Math.Max(0, Math.Min(ActualWidth > 0 ? ActualWidth - 1 : 1919, mouseX + e.MouseDelta.X));
+            mouseY = Math.Max(0, Math.Min(ActualHeight > 0 ? ActualHeight - 1 : 1079, mouseY + e.MouseDelta.Y));
+            NoteMouse(mouseX, mouseY, mouseButtons, "move", 0);
+        }
+
+        static int ButtonsFrom(PointerPoint point)
+        {
+            int buttons = 0;
+            if (point.Properties.IsLeftButtonPressed) buttons |= 1;
+            if (point.Properties.IsRightButtonPressed) buttons |= 2;
+            if (point.Properties.IsMiddleButtonPressed) buttons |= 4;
+            return buttons;
+        }
+
+        void NoteMouse(double x, double y, int buttons, string type, int extra)
+        {
+            mouseX = x;
+            mouseY = y;
+            if (Web.Visibility != Visibility.Visible || Web.CoreWebView2 == null) return;
+            BeginMouseProbe();
+            if (!injectMouse || nativeMouse) return;
+
+            var now = DateTime.UtcNow;
+            if (type == "move" && (now - lastMouseSendUtc).TotalMilliseconds < 16) return;
+            lastMouseSendUtc = now;
+
+            var script = "window.__ygoXboxPointer&&window.__ygoXboxPointer(" +
+                         Json(type) + "," +
+                         x.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +
+                         y.ToString(System.Globalization.CultureInfo.InvariantCulture) + "," +
+                         (type == "up" ? (((extra & 2) != 0) ? 2 : 0) : (((buttons & 2) != 0) ? 2 : 0)) + "," +
+                         buttons + "," +
+                         extra + ")";
+            var ignored = Web.CoreWebView2.ExecuteScriptAsync(script);
+        }
+
+        void BeginMouseProbe()
+        {
+            if (mouseProbeStarted) return;
+            mouseProbeStarted = true;
+            var ignored = ProbeNativeMouse();
+        }
+
+        async Task ProbeNativeMouse()
+        {
+            // Give WebView2 a moment to report a real mouse event. If it does,
+            // the page already handles the mouse and the host must not inject a
+            // second copy. If it stays silent, forward the shell mouse events.
+            await Task.Delay(400);
+            if (!nativeMouse) injectMouse = true;
+        }
+
+        static string Json(string value)
+        {
+            return "\"" + (value ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        void ClickShellAt(double x, double y)
+        {
+            foreach (var btn in ShellButtons())
+            {
+                if (btn.Visibility != Visibility.Visible || !btn.IsEnabled) continue;
+                var transform = btn.TransformToVisual(this);
+                var topLeft = transform.TransformPoint(new Windows.Foundation.Point(0, 0));
+                if (x >= topLeft.X && y >= topLeft.Y &&
+                    x <= topLeft.X + btn.ActualWidth && y <= topLeft.Y + btn.ActualHeight)
+                {
+                    btn.Focus(FocusState.Pointer);
+                    if (btn == RetryBtn) Retry_Click(btn, new RoutedEventArgs());
+                    else if (btn == DlBtn) Download_Click(btn, new RoutedEventArgs());
+                    else if (btn == UsbBtn) Usb_Click(btn, new RoutedEventArgs());
+                    else if (btn == PickBtn) Pick_Click(btn, new RoutedEventArgs());
+                    return;
+                }
+            }
+        }
+
+        Button[] ShellButtons()
+        {
+            return new[] { RetryBtn, DlBtn, UsbBtn, PickBtn };
+        }
+
+        void Page_KeyDown(object sender, KeyRoutedEventArgs e)
+        {
+            if (Setup.Visibility != Visibility.Visible) return;
+            if (e.Key == VirtualKey.GamepadA || e.Key == VirtualKey.GamepadDPadDown ||
+                e.Key == VirtualKey.GamepadDPadUp || e.Key == VirtualKey.GamepadDPadLeft ||
+                e.Key == VirtualKey.GamepadDPadRight)
+                return;
+
+            var buttons = new List<Button>();
+            foreach (var btn in ShellButtons())
+                if (btn.Visibility == Visibility.Visible && btn.IsEnabled)
+                    buttons.Add(btn);
+            if (buttons.Count == 0) return;
+
+            int index = buttons.FindIndex(b => b.FocusState != FocusState.Unfocused);
+            if (index < 0) index = 0;
+
+            if (e.Key == VirtualKey.Down || e.Key == VirtualKey.Tab || e.Key == VirtualKey.S)
+            {
+                buttons[(index + 1) % buttons.Count].Focus(FocusState.Keyboard);
+                e.Handled = true;
+            }
+            else if (e.Key == VirtualKey.Up || e.Key == VirtualKey.W)
+            {
+                buttons[(index - 1 + buttons.Count) % buttons.Count].Focus(FocusState.Keyboard);
+                e.Handled = true;
+            }
+            else if (e.Key == VirtualKey.Enter || e.Key == VirtualKey.Space)
+            {
+                // Leave confirm to the focused XAML button so it is not clicked twice.
+                buttons[index].Focus(FocusState.Keyboard);
+            }
         }
 
         // ---------- buttons ----------

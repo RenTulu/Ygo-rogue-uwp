@@ -2,11 +2,14 @@
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:muxc="using:Microsoft.UI.Xaml.Controls"
-      Background="Black">
+      Background="Black"
+      IsTabStop="True"
+      XYFocusKeyboardNavigation="Enabled">
   <Grid>
     <muxc:WebView2 x:Name="Web"
                    HorizontalAlignment="Stretch"
                    VerticalAlignment="Stretch"
+                   IsTabStop="True"
                    RequiresPointer="Never" />
     <StackPanel x:Name="Setup" Visibility="Collapsed" MaxWidth="900"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Padding="40">
@@ -17,13 +20,16 @@
                    Visibility="Collapsed" />
       <Button x:Name="RetryBtn" Content="Retry" Click="Retry_Click"
               FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12"
-              Visibility="Collapsed" />
+              Visibility="Collapsed" UseSystemFocusVisuals="True" />
       <Button x:Name="DlBtn" Content="Download game files" Click="Download_Click"
-              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12" />
+              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12"
+              UseSystemFocusVisuals="True" />
       <Button x:Name="UsbBtn" Content="Load from USB / SSD" Click="Usb_Click"
-              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12" />
+              FontSize="24" HorizontalAlignment="Stretch" Margin="0,0,0,12"
+              UseSystemFocusVisuals="True" />
       <Button x:Name="PickBtn" Content="Choose game folder" Click="Pick_Click"
-              FontSize="24" HorizontalAlignment="Stretch" />
+              FontSize="24" HorizontalAlignment="Stretch"
+              UseSystemFocusVisuals="True" />
     </StackPanel>
   </Grid>
 </Page>

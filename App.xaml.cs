@@ -11,7 +11,9 @@ namespace YgoRogueXbox
         public App()
         {
             InitializeComponent();
-            // Xbox mouse mode turns the stick into a cursor and makes the card wheel hard to use.
+            // Keep Xbox mouse mode off so the controller stays on focus navigation
+            // and never turns into a cursor. A physical USB mouse is separate from
+            // that gamepad cursor and is handled by the page and WebView2.
             RequiresPointerMode = ApplicationRequiresPointerMode.WhenRequested;
             Suspending += (s, e) => { var d = e.SuspendingOperation.GetDeferral(); d.Complete(); };
         }
